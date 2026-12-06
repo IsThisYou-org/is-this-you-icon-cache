@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: python3 -m pip install -r requirements-dev.txt
+
+      - name: Ruff
+        run: ruff check
+
+      - name: YAPF
+        run: python3 -m yapf --diff --recursive python tests
+
+      - name: Unit tests
+        run: python3 -m pytest
+
+      - name: Validate the OpenAPI document
+        run: python3 -m openapi_spec_validator openapi.yaml
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Pillow for the image check
+        run: python3 -m pip install pillow==13.0.0
+
+      # tests/functional.sh writes build.txt with `date +%Y%m%d.%H%M`, builds the
+      # image, and checks a live container.
+      - name: Build the image and run functional tests
+        run: bash tests/functional.sh

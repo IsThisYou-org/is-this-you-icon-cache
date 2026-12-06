@@ -1,0 +1,3 @@
+# Icons expire after 30 days. Miss markers expire after 1 day.
+17 3 * * * find /opt/data/icons -type f -mtime +30 -delete
+17 3 * * * find /opt/data/miss -type f -mtime +1 -delete
