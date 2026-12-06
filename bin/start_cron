@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+if [ ! -f /etc/crontabs/root ]; then
+    exec sleep 14
+fi
+if ! command -v crond >/dev/null 2>&1; then
+    exec sleep 14
+fi
+
+exec crond -f -c /etc/crontabs -l 8

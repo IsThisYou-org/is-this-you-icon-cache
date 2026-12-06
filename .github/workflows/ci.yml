@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: python3 -m pip install -r requirements-dev.txt
+
+      - name: Ruff
+        run: ruff check
+
+      - name: YAPF
+        run: python3 -m yapf --diff --recursive python tests
+
+      - name: Unit tests
+        run: python3 -m pytest
+
+  openapi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate the OpenAPI document
+        run: |
+          python3 -m pip install openapi-spec-validator==0.7.2
+          python3 -m openapi_spec_validator openapi.yaml
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          date +%Y%m%d.%H%M > build.txt
+          docker build -t is-this-you-icon-cache:ci .
+
+      - name: Run
+        run: |
+          set -euo pipefail
+          mkdir -p data
+          docker run -d --name icon-ci \
+            --read-only \
+            --tmpfs /dev/shm:rw,nosuid,nodev,size=64m \
+            -v "$PWD/data:/opt/data" \
+            -e CHROME_EXTENSION_ORIGIN=chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+            -p 127.0.0.1:8080:80 \
+            is-this-you-icon-cache:ci
+
+      - name: Live checks
+        run: |
+          set -euo pipefail
+          BASE_URL=http://127.0.0.1:8080 \
+            DATA_DIR="$PWD/data" \
+            CHROME_EXTENSION_ORIGIN=chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+            sh tests/live.sh
+
+      - name: Container logs
+        if: failure()
+        run: docker logs icon-ci || true

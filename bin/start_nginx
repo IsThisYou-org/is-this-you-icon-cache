@@ -1,0 +1,42 @@
+#!/bin/sh
+set -eu
+
+i=0
+while [ ! -S /dev/shm/icon.sock ]; do
+    i=$((i + 1))
+    if [ "$i" -gt 200 ]; then
+        exec sleep 13
+    fi
+    sleep 0.1
+done
+
+mkdir -p /dev/shm/nginx-client /dev/shm/nginx-proxy /dev/shm/nginx-fastcgi /dev/shm/nginx-uwsgi /dev/shm/nginx-scgi
+
+if ! python3 - << 'PY'
+import os
+import re
+from pathlib import Path
+
+template = Path("/usr/local/etc/nginx.conf.template").read_text(encoding="utf-8")
+origin_re = re.compile(r"^chrome-extension://[a-p]{32}$")
+lines = []
+raw = os.environ.get("CHROME_EXTENSION_ORIGIN", "")
+for part in raw.replace(" ", ",").split(","):
+    origin = part.strip()
+    if not origin:
+        continue
+    if origin_re.fullmatch(origin) is None:
+        raise SystemExit(2)
+    lines.append(f"        ~*^{origin}([/#?]|$) 0;")
+rendered = template.replace("__CHROME_REFERERS__", "\n".join(lines))
+Path("/dev/shm/nginx.conf").write_text(rendered, encoding="utf-8")
+PY
+then
+    exec sleep 13
+fi
+
+if ! nginx -t -c /dev/shm/nginx.conf; then
+    exec sleep 13
+fi
+
+exec nginx -c /dev/shm/nginx.conf

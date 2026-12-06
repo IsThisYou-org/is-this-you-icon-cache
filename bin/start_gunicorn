@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+
+if ! id nginx >/dev/null 2>&1; then
+    exec sleep 12
+fi
+
+i=0
+while [ ! -S /dev/log ]; do
+    i=$((i + 1))
+    if [ "$i" -gt 100 ]; then
+        exec sleep 12
+    fi
+    sleep 0.1
+done
+
+mkdir -p /opt/data/icons /opt/data/miss
+chown nginx:nginx /opt/data/icons /opt/data/miss
+
+cd /usr/local/python
+if ! python3 -c "import wsgi"; then
+    exec sleep 12
+fi
+
+umask 022
+# Error logs go to the local syslog socket. Access logs stay off: they contain the name.
+exec su-exec nginx:nginx gunicorn \
+    --bind unix:/dev/shm/icon.sock \
+    --workers 2 \
+    --timeout 30 \
+    --graceful-timeout 10 \
+    --log-level warning \
+    --log-syslog \
+    --log-syslog-to unix:///dev/log \
+    --disable-redirect-access-to-syslog \
+    --log-syslog-prefix icon-cache \
+    --log-syslog-facility daemon \
+    wsgi:app
