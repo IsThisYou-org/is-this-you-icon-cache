@@ -62,7 +62,7 @@ SVG is skipped. An ICO contributes its largest frame. The output is always 128×
 
 A `cf-mitigated: challenge` header, or an HTTP 403, 429 or 503 from the origin, is a block. That body is not parsed. A block is cached as a miss (404). Timeouts and other network errors are 503 and are not cached. 404 is returned only when every step was a definite miss or a block.
 
-The container's DNS is the system resolver. Point it at the Is this you resolver (`docker run --dns`) so Handshake names resolve for these fetches. The URI lookup does not use that resolver; it uses the JSON DNS API, which answers for both ICANN and Handshake names.
+These fetches use the system resolver. Handshake names resolve only when `--dns` points at a resolver with Handshake support (for example the Is this you resolvers). With an ordinary ICANN-only resolver, Handshake domains do not resolve. The URI lookup does not use that resolver; it uses the JSON DNS API, which answers for both ICANN and Handshake names.
 
 The public API at `https://api.isthisyou.org/` currently answers the same query parameters on `GET /` and returns 404 for `/resolv`. It also rejects a name that contains an underscore, so `_icon.<domain>` is not a valid query there yet. A 4xx from the API counts as no URI record, and the service uses the site's own icons.
 
@@ -96,7 +96,7 @@ docker run --rm --read-only \
   jamesstevens/is-this-you-icon-cache
 ```
 
-`--dns` is the Is this you resolver, so HTTPS fetches of Handshake names work.
+`--dns` has to be a resolver with Handshake support, such as the Is this you resolvers. An ordinary ICANN-only resolver will not resolve Handshake names.
 
 To watch syslog on the console instead of `/opt/data/logs/messages`:
 
