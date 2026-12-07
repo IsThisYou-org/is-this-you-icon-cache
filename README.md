@@ -1,2 +1,129 @@
 # is-this-you-icon-cache
-Is This You - Icon Cache
+
+Serves a site's icon as a 128×128 PNG.
+
+```
+https://icons.isthisyou.org/<domain>
+```
+
+The phone app, the Internet Profile pages, Internet Profile Search (`<img src="https://icons.isthisyou.org/example.com">`) and the browser extension all use that URL. The container speaks HTTP. TLS ends at the shedder in front.
+
+Image: `jamesstevens/is-this-you-icon-cache`.
+
+## Request
+
+The path is one DNS name. The caller has already normalised it: lowercase, punycode (A-labels), a valid LDH name, no trailing dot. A trailing dot is a 400. It is not looked up.
+
+| Status | Body | `Cache-Control` |
+| --- | --- | --- |
+| 200 | 128×128 `image/png` | `max-age=86400` |
+| 404 | no icon | `max-age=3600` |
+| 503 | temporary failure | `no-store` (not stored here either) |
+| 400 | bad name | `no-store` |
+| 403 | Referer not allowed | |
+| 429 | more than about 10 requests/second from one IP | `no-store` |
+
+`GET` and `HEAD` are the same, apart from the body.
+
+## Referer and rate limit
+
+nginx allows a request when the Referer is any of:
+
+- missing
+- an `http` or `https` page on `isthisyou.org` or a subdomain
+- any `moz-extension://` origin
+- the Chrome extension origin in `CHROME_EXTENSION_ORIGIN` (`chrome-extension://` plus 32 characters `a`–`p`)
+
+Anything else is 403, including a cache hit.
+
+Each client IP is limited to 10 requests per second with a burst of 10.
+
+Lookups are not logged. nginx `access_log` is off. The application does not log the name it was asked for. Errors go to syslog.
+
+## Where the icon comes from
+
+Stop at the first icon.
+
+1. **URI record** (RFC 7553) at `_icon.<domain>`. The service calls the Is this you JSON DNS API:
+
+   `GET {JSON_DNS_API}resolv?name=_icon.<domain>&type=URI&raw=1`
+
+   That path and those parameters are the lookup in the [json-doh-proxy OpenAPI spec](https://github.com/james-stevens/json-doh-proxy/blob/master/openapi.yaml). `raw=1` asks for base64 wire RDATA (priority, weight, target). DNSSEC is not checked here; the answer is accepted.
+
+   HTTPS targets are tried lowest priority first, then highest weight. The site is not scraped when a URI target was present. `http` targets are ignored. If every HTTPS target is a definite miss or a block, the result is 404.
+
+2. **The site itself**, when there is no HTTPS URI target. Fetch `https://<domain>/` and read `<link rel="icon">`, `shortcut icon` and `apple-touch-icon`. Then try `https://<domain>/apple-touch-icon.png` and `https://<domain>/favicon.ico`. Keep the largest image Pillow can open.
+
+There is no Google or DuckDuckGo favicon fetch.
+
+Fetches are HTTPS only, with a 5 second budget, at most 3 redirects, and at most 1 MB. Before each connection, including after a redirect, the resolved addresses are checked. A private, loopback, link-local or other non-public address is refused. The connection goes to an address that passed that check.
+
+SVG is skipped. An ICO contributes its largest frame. The output is always 128×128: smaller icons stay their own size, larger ones are scaled down to fit, and the rest of the canvas is transparent.
+
+A `cf-mitigated: challenge` header, or an HTTP 403, 429 or 503 from the origin, is a block. That body is not parsed. A block is cached as a miss (404). Timeouts and other network errors are 503 and are not cached. 404 is returned only when every step was a definite miss or a block.
+
+The container's DNS is the system resolver. Point it at the Is this you resolver (`docker run --dns`) so Handshake names resolve for these fetches. The URI lookup does not use that resolver; it uses the JSON DNS API, which answers for both ICANN and Handshake names.
+
+The public API at `https://api.isthisyou.org/` currently answers the same query parameters on `GET /` and returns 404 for `/resolv`. It also rejects a name that contains an underscore, so `_icon.<domain>` is not a valid query there yet. A 4xx from the API counts as no URI record, and the service uses the site's own icons.
+
+## Cache
+
+| Path | What | Kept |
+| --- | --- | --- |
+| `/opt/data/icons/<domain>.png` | the PNG | 30 days |
+| `/opt/data/miss/<domain>` | empty miss marker | 1 day |
+
+nginx serves the PNG with `try_files`. A miss marker becomes the 404, so the application is not called again. A daily cron deletes expired files:
+
+```
+find /opt/data/icons -type f -mtime +30 -delete
+find /opt/data/miss -type f -mtime +1 -delete
+```
+
+## Run
+
+The root filesystem is read-only. `/tmp` and `/run` are symlinks to `/dev/shm`. The process writes only to `/opt/data` and that tmpfs.
+
+```bash
+mkdir -p data
+docker run --rm --read-only \
+  --name is-this-you-icon-cache \
+  --tmpfs /dev/shm:rw,noexec,nosuid,size=64m \
+  -v "$(pwd)/data:/opt/data" \
+  --dns <is-this-you-resolver> \
+  -p 80:80 \
+  -e CHROME_EXTENSION_ORIGIN=chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+  jamesstevens/is-this-you-icon-cache
+```
+
+`--dns` is the Is this you resolver, so HTTPS fetches of Handshake names work.
+
+To watch syslog on the console instead of `/opt/data/logs/messages`:
+
+```bash
+docker run --rm --read-only \
+  --name is-this-you-icon-cache \
+  --tmpfs /dev/shm:rw,noexec,nosuid,size=64m \
+  -v "$(pwd)/data:/opt/data" \
+  --dns <is-this-you-resolver> \
+  -e SYSLOG_STDOUT=Y \
+  -p 80:80 \
+  jamesstevens/is-this-you-icon-cache
+```
+
+## Environment
+
+| Variable | Default | |
+| --- | --- | --- |
+| `JSON_DNS_API` | `https://api.isthisyou.org/` | Base URL of the JSON DNS API. The lookup path `/resolv` is appended. |
+| `CHROME_EXTENSION_ORIGIN` | empty | One `chrome-extension://` origin allowed to embed icons. |
+| `SYSLOG_SERVER` | empty | Forward syslog to this host. |
+| `SYSLOG_STDOUT` | empty | `Y` writes syslog to stdout. Ignored when `SYSLOG_SERVER` is set. |
+
+When neither syslog variable is set, logs go to `/opt/data/logs/messages`.
+
+## Build
+
+`./dkmk` writes `build.txt` from `date +%Y%m%d.%H%M` and builds the local image `is-this-you-icon-cache`. `build.txt` is not committed. The image is Alpine 3.24. Python comes from Alpine `py3-*` packages.
+
+The HTTP API is described in `openapi.yaml`.

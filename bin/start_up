@@ -1,0 +1,10 @@
+#! /bin/sh
+# Prepare the writable cache and hand the container to busybox init.
+
+set -eu
+
+mkdir -p /opt/data/icons /opt/data/miss /opt/data/logs || exec sleep 33
+chown nginx:nginx /opt/data/icons /opt/data/miss /opt/data/logs || exec sleep 33
+chmod 755 /opt/data /opt/data/icons /opt/data/miss /opt/data/logs || exec sleep 33
+
+exec /sbin/init

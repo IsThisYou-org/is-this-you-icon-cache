@@ -1,0 +1,10 @@
+[tool.ruff]
+line-length = 119
+
+[tool.ruff.lint]
+extend-select = ["C4", "SIM", "TCH", "B", "F"]
+ignore = ["SIM105"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["python"]

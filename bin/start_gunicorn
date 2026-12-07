@@ -1,0 +1,35 @@
+#! /bin/sh
+
+set -eu
+
+i=0
+while ! test -S /dev/log
+do
+	i=$((i + 1))
+	if test "$i" -gt 15
+	then
+		exec sleep 32
+	fi
+	sleep 1
+done
+
+cd /usr/local/python || exec sleep 32
+if ! test -f /usr/local/python/wsgi.py
+then
+	exec sleep 32
+fi
+
+if ! su-exec nginx:nginx python3 -c "import wsgi"
+then
+	logger -t start_gunicorn "app failed to import" || true
+	exec sleep 32
+fi
+
+exec su-exec nginx:nginx gunicorn \
+	--workers 2 \
+	--bind unix:/run/icon.sock \
+	--timeout 90 \
+	--log-syslog \
+	--log-syslog-prefix icon-cache \
+	--error-logfile /dev/null \
+	wsgi:application

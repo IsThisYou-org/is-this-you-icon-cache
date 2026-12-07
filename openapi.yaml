@@ -1,0 +1,197 @@
+openapi: 3.1.0
+info:
+  title: Is this you icon cache
+  version: "1.0.0"
+  summary: A site's icon as a 128x128 PNG.
+  license:
+    name: MIT
+    identifier: MIT
+  description: |
+    `GET /{name}` returns the icon for a DNS name as `image/png`.
+
+    The name is one path segment. The caller sends it already normalised: lowercase,
+    punycode (A-labels), a valid LDH name, and no trailing dot. Anything else is 400.
+    A trailing dot is rejected; it is not treated as a DNS root.
+
+    TLS terminates in front of this service. The container listens on HTTP port 80.
+
+    nginx serves a cached icon or a cached miss without calling the application.
+    A foreign Referer is 403. Each client IP is limited to about 10 requests per second
+    with a burst of 10; the extra requests are 429.
+
+    Lookups are not written to the access log.
+
+servers:
+  - url: https://icons.isthisyou.org
+    description: Public name. The container itself is plain HTTP.
+
+tags:
+  - name: Icon
+    description: One icon, addressed by DNS name.
+
+paths:
+  /{name}:
+    get:
+      tags: [Icon]
+      operationId: getIcon
+      summary: Fetch a site icon
+      description: |
+        Returns the cached PNG when one is stored. Otherwise looks up a URI record at
+        `_icon.{name}` and, when that does not supply an HTTPS icon, the site's own
+        icons. The body of a 200 response is a 128x128 PNG.
+      parameters:
+        - $ref: "#/components/parameters/name"
+        - $ref: "#/components/parameters/referer"
+      responses:
+        "200":
+          description: A 128x128 PNG icon.
+          headers:
+            Cache-Control:
+              description: Clients and the shedder may cache the icon for a day.
+              schema:
+                type: string
+                const: max-age=86400
+          content:
+            image/png:
+              schema:
+                type: string
+                contentMediaType: image/png
+        "400":
+          $ref: "#/components/responses/BadName"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NoIcon"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    head:
+      tags: [Icon]
+      operationId: headIcon
+      summary: Fetch icon headers
+      description: Same status and headers as GET. The body is empty.
+      parameters:
+        - $ref: "#/components/parameters/name"
+        - $ref: "#/components/parameters/referer"
+      responses:
+        "200":
+          description: Headers for a 128x128 PNG icon. The body is empty.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: max-age=86400
+            Content-Type:
+              schema:
+                type: string
+                const: image/png
+        "400":
+          $ref: "#/components/responses/BadName"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NoIcon"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+components:
+  parameters:
+    name:
+      name: name
+      in: path
+      required: true
+      description: |
+        Lowercase LDH DNS name in punycode, with no trailing dot. Labels are 1 to 63
+        characters, start and end with a letter or digit, and contain only letters,
+        digits and hyphens. The whole name is at most 253 characters.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 253
+        pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
+      examples:
+        host:
+          value: example.com
+        punycode:
+          value: xn--bcher-kva.example
+    referer:
+      name: Referer
+      in: header
+      required: false
+      description: |
+        Allowed when it is missing, when it is an `http` or `https` page on
+        `isthisyou.org` or a subdomain, when it is any `moz-extension://` origin,
+        or when it is the Chrome extension origin in `CHROME_EXTENSION_ORIGIN`.
+        Any other value is 403. Enforced by nginx before the cache.
+      schema:
+        type: string
+      examples:
+        site:
+          value: https://www.isthisyou.org/search
+        firefox:
+          value: moz-extension://8f4e2c1a-aaaa-bbbb-cccc-ddddeeeeffff/popup.html
+
+  responses:
+    BadName:
+      description: The path is not a normalised LDH name. Nothing is cached.
+      headers:
+        Cache-Control:
+          schema:
+            type: string
+            const: no-store
+      content:
+        text/plain:
+          schema:
+            type: string
+            const: "bad name\n"
+    Forbidden:
+      description: The Referer is not allowed. The cache is not consulted.
+      content:
+        text/plain:
+          schema:
+            type: string
+            const: "forbidden\n"
+    NoIcon:
+      description: |
+        No icon was found, or the origin answered with a block (HTTP 403, 429 or 503,
+        or `cf-mitigated: challenge`). A miss marker is stored and later requests are
+        404 for about a day.
+      headers:
+        Cache-Control:
+          schema:
+            type: string
+            const: max-age=3600
+      content:
+        text/plain:
+          schema:
+            type: string
+            const: "no icon\n"
+    RateLimited:
+      description: More than about 10 requests per second from this client IP, after a burst of 10.
+      headers:
+        Cache-Control:
+          schema:
+            type: string
+            const: no-store
+      content:
+        text/plain:
+          schema:
+            type: string
+            const: "rate limited\n"
+    Unavailable:
+      description: |
+        A timeout, DNS failure or network error, and no icon was obtained.
+        Nothing is written to the cache.
+      headers:
+        Cache-Control:
+          schema:
+            type: string
+            const: no-store
+      content:
+        text/plain:
+          schema:
+            type: string
+            const: "unavailable\n"

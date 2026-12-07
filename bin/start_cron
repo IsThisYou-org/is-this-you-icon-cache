@@ -1,0 +1,10 @@
+#! /bin/sh
+
+set -eu
+
+if ! test -x /usr/sbin/crond
+then
+	exec sleep 34
+fi
+
+exec /usr/sbin/crond -f -c /etc/crontabs -l 8
