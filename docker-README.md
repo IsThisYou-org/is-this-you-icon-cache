@@ -10,7 +10,7 @@ An icon is cached under `/opt/data/icons` for 30 days. A miss is an empty file u
 
 The name must already be lowercase punycode, a valid LDH name, with no trailing dot.
 
-The Referer must be missing, an `isthisyou.org` page (including subdomains), any `moz-extension://` origin, or `CHROME_EXTENSION_ORIGIN`. Each client IP is limited to about 10 requests per second.
+The Referer must be missing, a page on `REFERER_DOMAIN` or a subdomain (default `isthisyou.org`), any `moz-extension://` origin, or `CHROME_EXTENSION_ORIGIN`. Each client IP is limited to about 10 requests per second.
 
 Lookup order: an HTTPS URI record at `_icon.<domain>` from the JSON DNS API (`JSON_DNS_API`, default `https://api.isthisyou.org/`), then the site's own icons. Point `--dns` at the Is this you resolver so Handshake names resolve.
 

@@ -30,7 +30,7 @@ The path is one DNS name. The caller has already normalised it: lowercase, punyc
 nginx allows a request when the Referer is any of:
 
 - missing
-- an `http` or `https` page on `isthisyou.org` or a subdomain
+- an `http` or `https` page on `REFERER_DOMAIN` or a subdomain (default `isthisyou.org`)
 - any `moz-extension://` origin
 - the Chrome extension origin in `CHROME_EXTENSION_ORIGIN` (`chrome-extension://` plus 32 characters `a`–`p`)
 
@@ -116,6 +116,7 @@ docker run --rm --read-only \
 | Variable | Default | |
 | --- | --- | --- |
 | `JSON_DNS_API` | `https://api.isthisyou.org/` | Base URL of the JSON DNS API. The lookup path `/resolv` is appended. |
+| `REFERER_DOMAIN` | `isthisyou.org` | One DNS name. Pages on that name and its subdomains may send a Referer. |
 | `CHROME_EXTENSION_ORIGIN` | empty | One `chrome-extension://` origin allowed to embed icons. |
 | `SYSLOG_SERVER` | empty | Forward syslog to this host. |
 | `SYSLOG_STDOUT` | empty | `Y` writes syslog to stdout. Ignored when `SYSLOG_SERVER` is set. |

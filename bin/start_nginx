@@ -16,6 +16,23 @@ done
 mkdir -p /dev/shm/nginx-client /dev/shm/nginx-proxy /dev/shm/nginx-fastcgi \
 	/dev/shm/nginx-uwsgi /dev/shm/nginx-scgi || exec sleep 31
 
+if ! domain_line=$(PYTHONPATH=/usr/local/python python3 - <<'PY'
+import os
+import sys
+
+from referer import nginx_map_entry
+
+try:
+    sys.stdout.write(nginx_map_entry(os.environ.get("REFERER_DOMAIN")))
+except ValueError:
+    sys.exit(2)
+PY
+)
+then
+	logger -t start_nginx "REFERER_DOMAIN is not a single DNS name" || true
+	exec sleep 31
+fi
+
 chrome=""
 origin=${CHROME_EXTENSION_ORIGIN:-}
 case "$origin" in
@@ -41,7 +58,7 @@ cat > /dev/shm/referer-map.conf <<EOF
 map \$http_referer \$referer_ok {
     default 0;
     ""      1;
-    "~*^https?://([a-z0-9-]+\\.)*isthisyou\\.org(:[0-9]+)?(/.*)?\$" 1;
+${domain_line}
     "~*^moz-extension://.+" 1;
 ${chrome}
 }
