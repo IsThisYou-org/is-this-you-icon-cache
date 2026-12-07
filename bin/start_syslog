@@ -1,20 +1,16 @@
-#!/bin/sh
+#! /bin/sh
+
 set -eu
 
-if ! command -v syslogd >/dev/null 2>&1; then
-    exec sleep 11
+if test -n "${SYSLOG_SERVER:-}"
+then
+	exec /sbin/syslogd -n -R "${SYSLOG_SERVER}"
 fi
 
-if [ -n "${SYSLOG_SERVER:-}" ]; then
-    exec syslogd -n -R "$SYSLOG_SERVER"
+if test "${SYSLOG_STDOUT:-}" = "Y"
+then
+	exec /sbin/syslogd -n -O -
 fi
 
-if [ "${SYSLOG_STDOUT:-}" = "Y" ]; then
-    exec syslogd -n -O -
-fi
-
-if [ ! -d /opt/data/log ]; then
-    exec sleep 11
-fi
-touch /opt/data/log/syslog
-exec syslogd -n -O /opt/data/log/syslog
+mkdir -p /opt/data/logs || exec sleep 30
+exec /sbin/syslogd -n -O /opt/data/logs/messages -b 9 -s 100000

@@ -1,87 +1,85 @@
-"""WSGI entry point. Gunicorn loads ``wsgi:app``."""
+"""WSGI entry for cache misses. nginx serves a hit or a miss marker without calling this.
+
+Errors go to syslog and do not include the requested name.
+"""
 
 import syslog
 
-from errors import TemporaryFailure
-from lookup import lookup_domain
-from names import is_valid_name
+from cachestore import store
+from lookup import ResultKind, lookup_icon
+from names import is_valid_dns_name
 
-syslog.openlog("icon-cache", syslog.LOG_PID, syslog.LOG_DAEMON)
-
-_TEXT = "text/plain; charset=utf-8"
+_SYSLOG = False
 
 
-def app(environ, start_response):
-    method = environ.get("REQUEST_METHOD", "GET").upper()
-    if method not in ("GET", "HEAD"):
-        return _text(
-            start_response,
-            method,
-            "405 Method Not Allowed",
-            "method not allowed\n",
-            "no-store",
-            [("Allow", "GET, HEAD")],
-        )
-    name = _name(environ.get("PATH_INFO", ""))
-    if name is None:
-        return _text(start_response, method, "400 Bad Request", "bad name\n", "no-store")
+def log_error(message: str) -> None:
+    global _SYSLOG
     try:
-        png = lookup_domain(name)
-    except TemporaryFailure:
-        syslog.syslog(syslog.LOG_WARNING, "icon lookup unavailable")
-        return _text(start_response, method, "503 Service Unavailable", "unavailable\n", "no-store")
-    except Exception:  # noqa: BLE001 - a bug is a 503, and the message must not include the name
-        syslog.syslog(syslog.LOG_ERR, "icon lookup failed")
-        return _text(start_response, method, "503 Service Unavailable", "unavailable\n", "no-store")
-    if png is None:
-        return _body(
-            start_response,
-            method,
-            "404 Not Found",
-            b"no icon\n",
-            [
-                ("Content-Type", _TEXT),
-                ("Cache-Control", "max-age=3600"),
-                ("X-Cache", "MISS"),
-                ("X-Content-Type-Options", "nosniff"),
-            ],
-        )
-    return _body(
-        start_response,
-        method,
-        "200 OK",
-        png,
-        [
-            ("Content-Type", "image/png"),
-            ("Cache-Control", "max-age=86400"),
-            ("X-Cache", "MISS"),
-            ("X-Content-Type-Options", "nosniff"),
-        ],
-    )
+        if not _SYSLOG:
+            syslog.openlog(ident="icon-cache", logoption=syslog.LOG_PID, facility=syslog.LOG_DAEMON)
+            _SYSLOG = True
+        syslog.syslog(syslog.LOG_ERR, message)
+    except OSError:
+        return
 
 
 def _name(path: str) -> str | None:
     if not path.startswith("/"):
         return None
     name = path[1:]
-    if not name or "/" in name or not is_valid_name(name):
+    if not name or "/" in name or not is_valid_dns_name(name):
         return None
     return name
 
 
-def _text(start_response, method: str, status: str, message: str, cache_control: str, extra=None):
+def _respond(start_response, status: str, body: bytes, content_type: str, cache: str, method: str, extra=()):
     headers = [
-        ("Content-Type", _TEXT),
-        ("Cache-Control", cache_control),
-        ("X-Content-Type-Options", "nosniff"),
+        ("Content-Type", content_type),
+        ("Cache-Control", cache),
+        ("Content-Length", str(len(body))),
     ]
-    if extra:
-        headers.extend(extra)
-    return _body(start_response, method, status, message.encode("ascii"), headers)
-
-
-def _body(start_response, method: str, status: str, payload: bytes, headers):
-    start_response(status, [*headers, ("Content-Length", str(len(payload)))])
+    headers.extend(extra)
+    start_response(status, headers)
     if method == "HEAD":
         return [b""]
-    return [payload]
+    return [body]
+
+
+def application(environ, start_response):
+    method = environ.get("REQUEST_METHOD", "")
+    if method not in ("GET", "HEAD"):
+        return _respond(
+            start_response,
+            "405 Method Not Allowed",
+            b"method\n",
+            "text/plain; charset=utf-8",
+            "no-store",
+            method,
+            extra=(("Allow", "GET, HEAD"), ),
+        )
+    name = _name(environ.get("PATH_INFO", ""))
+    if name is None:
+        return _respond(start_response, "400 Bad Request", b"bad name\n", "text/plain; charset=utf-8", "no-store",
+                        method)
+    try:
+        result = lookup_icon(name)
+    except Exception as exc:  # noqa: BLE001 - a traceback here would record the request path
+        log_error("icon request failed: " + type(exc).__name__)
+        return _respond(start_response, "503 Service Unavailable", b"unavailable\n", "text/plain; charset=utf-8",
+                        "no-store", method)
+    if result.kind == ResultKind.ICON:
+        try:
+            store(name, result)
+        except OSError:
+            log_error("cache write failed")
+        return _respond(start_response, "200 OK", result.png, "image/png", "max-age=86400", method)
+    if result.kind == ResultKind.MISS:
+        try:
+            store(name, result)
+        except OSError:
+            log_error("cache write failed")
+        return _respond(start_response, "404 Not Found", b"no icon\n", "text/plain; charset=utf-8", "max-age=3600",
+                        method)
+    log_error("icon lookup failed")
+    return _respond(start_response, "503 Service Unavailable", b"unavailable\n", "text/plain; charset=utf-8",
+                    "no-store", method)

@@ -1,43 +1,68 @@
+"""Image conversion to a padded 128x128 PNG."""
+
 import io
 
-from images import open_icon, render_128
+from images import CANVAS, to_png128
 from PIL import Image
 
 
-def _png(width, height, color) -> bytes:
+def _png(width, height, color):
     image = Image.new("RGBA", (width, height), color)
-    out = io.BytesIO()
-    image.save(out, format="PNG")
-    return out.getvalue()
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    return buf.getvalue()
 
 
-def test_render_keeps_aspect_and_pads_with_transparency():
-    image = open_icon(_png(10, 40, (255, 0, 0, 255)))
-    assert image is not None
-    assert image.size == (10, 40)
-    png = render_128(image)
-    assert png is not None
-    canvas = Image.open(io.BytesIO(png))
-    assert canvas.size == (128, 128)
-    assert canvas.mode == "RGBA"
-    assert canvas.getpixel((0, 0))[3] == 0
-    assert canvas.getpixel((127, 127))[3] == 0
-    # 10x40 scales to 32x128 and is centred horizontally.
-    assert canvas.getpixel((64, 64)) == (255, 0, 0, 255)
-    assert canvas.getpixel((0, 64))[3] == 0
+def _open(data):
+    image = Image.open(io.BytesIO(data))
+    image.load()
+    return image
 
 
-def test_html_and_svg_are_not_icons():
-    assert open_icon(b"<!doctype html><title>challenge</title>") is None
-    assert open_icon(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>") is None
-    assert open_icon(b"") is None
+def test_small_icon_is_not_enlarged():
+    out = to_png128(_png(16, 16, (255, 0, 0, 255)))
+    assert out is not None
+    image = _open(out.png)
+    assert image.format == "PNG"
+    assert image.size == (CANVAS, CANVAS)
+    assert image.getpixel((0, 0))[3] == 0
+    box = image.getchannel("A").getbbox()
+    assert box[2] - box[0] == 16
+    assert box[3] - box[1] == 16
+    assert image.getpixel((box[0], box[1]))[:3] == (255, 0, 0)
 
 
-def test_jpeg_becomes_png():
-    image = Image.new("RGB", (8, 8), (0, 128, 0))
-    out = io.BytesIO()
-    image.save(out, format="JPEG")
-    opened = open_icon(out.getvalue())
-    assert opened is not None
-    png = render_128(opened)
-    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+def test_wide_icon_is_scaled_down_and_centred():
+    out = to_png128(_png(300, 100, (0, 0, 255, 255)))
+    image = _open(out.png)
+    box = image.getchannel("A").getbbox()
+    assert box[2] - box[0] == CANVAS
+    assert box[3] - box[1] < CANVAS
+    assert box[1] > 0
+    assert image.getpixel(((box[0] + box[2]) // 2, (box[1] + box[3]) // 2))[:3] == (0, 0, 255)
+
+
+def test_area_is_the_source_pixel_count():
+    out = to_png128(_png(30, 10, (0, 255, 0, 255)))
+    assert out.area == 300
+
+
+def test_svg_and_html_are_rejected():
+    assert to_png128(b'<svg xmlns="http://www.w3.org/2000/svg"></svg>') is None
+    assert to_png128(b"<?xml version='1.0'?><svg></svg>") is None
+    assert to_png128(b"<!DOCTYPE html><html><title>x</title></html>") is None
+    assert to_png128(b"") is None
+
+
+def test_jpeg_is_accepted():
+    image = Image.new("RGB", (20, 40), (1, 2, 3))
+    buf = io.BytesIO()
+    image.save(buf, format="JPEG")
+    out = to_png128(buf.getvalue())
+    assert out is not None
+    assert out.area == 800
+    opened = _open(out.png)
+    assert opened.size == (CANVAS, CANVAS)
+    box = opened.getchannel("A").getbbox()
+    assert box[2] - box[0] == 20
+    assert box[3] - box[1] == 40

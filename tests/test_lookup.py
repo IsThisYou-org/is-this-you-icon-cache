@@ -1,78 +1,176 @@
+"""Lookup order: a URI target wins, otherwise the largest site icon, else miss or temporary."""
+
 import io
 
-from errors import TemporaryFailure
-from httpfetch import NotFound
-from lookup import lookup_domain
+from dnsuri import ApiKind
+from fetch import FetchKind, FetchResult
+from lookup import ResultKind, lookup_icon
+from page import icon_links
 from PIL import Image
 
 
-def _image(width, height, color):
-    return Image.new("RGBA", (width, height), color)
+def _png(width, height, color):
+    image = Image.new("RGBA", (width, height), color)
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    return buf.getvalue()
 
 
-def test_uri_hit_does_not_fetch_the_site(monkeypatch, tmp_path):
-    monkeypatch.setattr("lookup.lookup_uri_urls", lambda name: ["https://cdn.example/a.png"])
-    seen = []
-
-    def fake_image(url, deadline):
-        seen.append(url)
-        return _image(16, 16, (9, 9, 9, 255))
-
-    monkeypatch.setattr("lookup._fetch_image", fake_image)
-    png = lookup_domain("example.com", data_root=str(tmp_path))
-    assert seen == ["https://cdn.example/a.png"]
-    assert png.startswith(b"\x89PNG")
-    assert (tmp_path / "icons" / "example.com.png").is_file()
-    assert not (tmp_path / "miss" / "example.com").exists()
+RED = _png(16, 16, (255, 0, 0, 255))
+GREEN = _png(64, 64, (0, 255, 0, 255))
 
 
-def test_uri_timeout_is_not_cached_and_does_not_scrape(monkeypatch, tmp_path):
-
-    def boom(_name):
-        raise TemporaryFailure("dns-api")
-
-    monkeypatch.setattr("lookup.lookup_uri_urls", boom)
-    try:
-        lookup_domain("example.com", data_root=str(tmp_path))
-    except TemporaryFailure:
-        pass
-    else:
-        raise AssertionError("expected TemporaryFailure")
-    assert list(tmp_path.rglob("*")) == []
+def _ok(body, url="https://example.com/"):
+    return FetchResult(FetchKind.OK, body=body, final_url=url, status=200)
 
 
-def test_definite_miss_writes_a_marker(monkeypatch, tmp_path):
-    monkeypatch.setattr("lookup.lookup_uri_urls", lambda _name: [])
+def test_icon_links_skip_svg_and_follow_base():
+    html = """
+    <base href="https://cdn.example/static/">
+    <link rel="shortcut icon" href="favicon.ico">
+    <link rel="apple-touch-icon" href="/touch.png">
+    <link rel="icon" type="image/svg+xml" href="mark.svg">
+    <link rel="icon" href="http://cdn.example/plain.png">
+    <link rel="mask-icon" href="mask.svg">
+    """
+    assert icon_links(html.encode(), "https://example.com/") == [
+        "https://cdn.example/static/favicon.ico",
+        "https://cdn.example/touch.png",
+    ]
 
-    def fake_fetch(url, deadline):
-        raise NotFound()
 
-    monkeypatch.setattr("lookup.fetch", fake_fetch)
-    monkeypatch.setattr("lookup._fetch_image", lambda url, deadline: None)
-    assert lookup_domain("example.com", data_root=str(tmp_path)) is None
-    marker = tmp_path / "miss" / "example.com"
-    assert marker.is_file()
-    assert marker.read_bytes() == b""
+def test_uri_wins_and_the_site_is_not_fetched():
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        assert url == "https://cdn.example/a.png"
+        return _ok(RED, url)
+
+    def api(_name):
+        return ApiKind.FOUND, ("https://cdn.example/a.png", )
+
+    result = lookup_icon("example.com", fetch=fetch, api=api)
+    assert result.kind == ResultKind.ICON
+    assert calls == ["https://cdn.example/a.png"]
 
 
-def test_largest_site_icon_wins(monkeypatch, tmp_path):
-    monkeypatch.setattr("lookup.lookup_uri_urls", lambda _name: [])
-    html = '<link rel="icon" href="/small.png"><link rel="icon" href="/big.png" sizes="64x64">'
+def test_failed_uri_does_not_fall_through_to_the_site():
+    calls = []
 
-    def fake_fetch(url, deadline):
-        assert url == "https://example.com/"
-        return 200, {}, html.encode(), url
+    def fetch(url):
+        calls.append(url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
 
-    def fake_image(url, deadline):
-        if url.endswith("/big.png"):
-            return _image(40, 20, (0, 0, 255, 255))
+    def api(_name):
+        return ApiKind.FOUND, ("https://cdn.example/missing.png", )
+
+    result = lookup_icon("example.com", fetch=fetch, api=api)
+    assert result.kind == ResultKind.MISS
+    assert calls == ["https://cdn.example/missing.png"]
+
+
+def test_uri_timeout_is_temporary():
+
+    def fetch(url):
+        return FetchResult(FetchKind.TEMPORARY, final_url=url)
+
+    def api(_name):
+        return ApiKind.FOUND, ("https://cdn.example/a.png", )
+
+    assert lookup_icon("example.com", fetch=fetch, api=api).kind == ResultKind.TEMPORARY
+
+
+def test_next_uri_is_used_when_the_first_is_not_an_image():
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if url.endswith("first.png"):
+            return _ok(b"<html>not an icon</html>", url)
+        return _ok(GREEN, url)
+
+    def api(_name):
+        return ApiKind.FOUND, ("https://cdn.example/first.png", "https://cdn.example/second.png")
+
+    result = lookup_icon("example.com", fetch=fetch, api=api)
+    assert result.kind == ResultKind.ICON
+    assert calls == ["https://cdn.example/first.png", "https://cdn.example/second.png"]
+
+
+def test_largest_site_icon_wins():
+    page = b'<link rel="icon" href="/small.png"><link rel="apple-touch-icon" href="/large.png">'
+
+    def fetch(url):
+        if url == "https://example.com/":
+            return _ok(page, url)
         if url.endswith("/small.png"):
-            return _image(8, 8, (255, 0, 0, 255))
-        return None
+            return _ok(RED, url)
+        if url.endswith("/large.png"):
+            return _ok(GREEN, url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
 
-    monkeypatch.setattr("lookup.fetch", fake_fetch)
-    monkeypatch.setattr("lookup._fetch_image", fake_image)
-    png = lookup_domain("example.com", data_root=str(tmp_path))
-    canvas = Image.open(io.BytesIO(png))
-    assert canvas.size == (128, 128)
-    assert canvas.getpixel((64, 64))[:3] == (0, 0, 255)
+    result = lookup_icon("example.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    assert result.kind == ResultKind.ICON
+    image = Image.open(io.BytesIO(result.png))
+    box = image.getchannel("A").getbbox()
+    assert (box[2] - box[0], box[3] - box[1]) == (64, 64)
+
+
+def test_blocked_page_is_not_parsed():
+    calls = []
+    html = b"<html><link rel='icon' href='https://cdn.example/hidden.png'></html>"
+
+    def fetch(url):
+        calls.append(url)
+        if url == "https://example.com/":
+            return FetchResult(FetchKind.BLOCKED, body=html, final_url=url, status=403)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("example.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    assert result.kind == ResultKind.MISS
+    assert "https://cdn.example/hidden.png" not in calls
+    assert "https://example.com/favicon.ico" in calls
+    assert "https://example.com/apple-touch-icon.png" in calls
+
+
+def test_timeout_with_no_icon_is_temporary():
+
+    def fetch(url):
+        if url == "https://example.com/":
+            return FetchResult(FetchKind.TEMPORARY, final_url=url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("example.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    assert result.kind == ResultKind.TEMPORARY
+
+
+def test_api_timeout_still_uses_a_site_icon():
+
+    def fetch(url):
+        if url == "https://example.com/favicon.ico":
+            return _ok(RED, url)
+        if url == "https://example.com/":
+            return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("example.com", fetch=fetch, api=lambda _name: (ApiKind.TEMPORARY, ()))
+    assert result.kind == ResultKind.ICON
+
+
+def test_api_timeout_and_site_miss_is_temporary():
+
+    def fetch(url):
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("example.com", fetch=fetch, api=lambda _name: (ApiKind.TEMPORARY, ()))
+    assert result.kind == ResultKind.TEMPORARY
+
+
+def test_definite_miss_when_nothing_exists():
+
+    def fetch(url):
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("example.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    assert result.kind == ResultKind.MISS

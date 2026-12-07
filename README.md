@@ -1,116 +1,129 @@
 # is-this-you-icon-cache
 
-Serves `https://icons.isthisyou.org/<domain>`: one site's icon as a 128×128 PNG, cached on disk.
+Serves a site's icon as a 128×128 PNG.
 
-Callers are the Is this you phone app, the isthisyou.org Internet Profile pages, Internet Profile Search (`<img src="https://icons.isthisyou.org/example.com">`), and the browser extension. The container speaks HTTP only. TLS stops at the shedder in front.
+```
+https://icons.isthisyou.org/<domain>
+```
+
+The phone app, the Internet Profile pages, Internet Profile Search (`<img src="https://icons.isthisyou.org/example.com">`) and the browser extension all use that URL. The container speaks HTTP. TLS ends at the shedder in front.
+
+Image: `jamesstevens/is-this-you-icon-cache`.
 
 ## Request
 
-The path is a single DNS name the caller has already normalised:
-
-- lowercase
-- punycode (A-labels), not Unicode
-- valid LDH (letters, digits, hyphens)
-- no trailing dot
-
-`Example.COM`, Unicode, a trailing dot, and `..` are **400**. The trailing dot is not treated as optional.
+The path is one DNS name. The caller has already normalised it: lowercase, punycode (A-labels), a valid LDH name, no trailing dot. A trailing dot is a 400. It is not looked up.
 
 | Status | Body | `Cache-Control` |
 | --- | --- | --- |
-| 200 | `image/png`, 128×128 | `max-age=86400` |
+| 200 | 128×128 `image/png` | `max-age=86400` |
 | 404 | no icon | `max-age=3600` |
-| 503 | temporary failure | `no-store` |
+| 503 | temporary failure | `no-store` (not stored here either) |
 | 400 | bad name | `no-store` |
-| 403 | Referer not allowed | `no-store` |
-| 429 | more than about 10 requests/second from this IP | `no-store` |
+| 403 | Referer not allowed | |
+| 429 | more than about 10 requests/second from one IP | `no-store` |
 
-`X-Cache` is `HIT` when nginx served a file already on disk, and `MISS` when the app did the lookup.
+`GET` and `HEAD` are the same, apart from the body.
 
 ## Referer and rate limit
 
 nginx allows a request when the Referer is any of:
 
-- absent
+- missing
 - an `http` or `https` page on `isthisyou.org` or a subdomain
 - any `moz-extension://` origin
-- a Chrome extension origin listed in `CHROME_EXTENSION_ORIGIN`
+- the Chrome extension origin in `CHROME_EXTENSION_ORIGIN` (`chrome-extension://` plus 32 characters `a`–`p`)
 
-Anything else is **403**, including a cache hit. The rate limit is the real abuse control: **10 requests/second per TCP peer, burst 20**.
+Anything else is 403, including a cache hit.
 
-## How an icon is chosen
+Each client IP is limited to 10 requests per second with a burst of 10.
 
-Stop at the first success.
+Lookups are not logged. nginx `access_log` is off. The application does not log the name it was asked for. Errors go to syslog.
 
-1. **URI record** (RFC 7553) at `_icon.<domain>`, via the Is this you JSON DNS API. Query string `name` and `type`, as in the [json-doh-proxy OpenAPI spec](https://github.com/james-stevens/json-doh-proxy/blob/master/openapi.yaml). Default endpoint `https://api.isthisyou.org/?name=_icon.example.com&type=URI`. Set `DNS_API_BASE` to that endpoint; for a stock proxy use `http://<host>/resolv`. The answer is used as returned (no local DNSSEC check). An HTTPS target wins over the site itself, lowest priority first, then highest weight. The API currently rejects underscores in names, so a 400 `'name' parameter is not a valid FQDN` is resolved again with the system resolver. Point the container at the Is this you resolvers with `--dns` so Handshake names work there too.
-2. **The site itself**, over HTTPS: `https://<domain>/`, then `<link rel="icon">` and `apple-touch-icon`, then `https://<domain>/apple-touch-icon.png`, then `https://<domain>/favicon.ico`. The largest image Pillow can open is kept. SVG is skipped. An ICO contributes its largest frame. No Google or DuckDuckGo favicon service.
+## Where the icon comes from
 
-Fetches wait at most 5 seconds, follow at most 3 redirects, and stop at 1 MiB. Only public addresses are connected to, including after redirects. A `cf-mitigated: challenge` header, or an HTTP 403, 429, or 503, is a block: the body is not parsed, and the lookup is a miss. A timeout or other network error is **503** and is not stored. **404** is only when every step was a definite miss or a block.
+Stop at the first icon.
 
-The PNG keeps the icon's aspect ratio and pads the rest with transparency.
+1. **URI record** (RFC 7553) at `_icon.<domain>`. The service calls the Is this you JSON DNS API:
+
+   `GET {JSON_DNS_API}resolv?name=_icon.<domain>&type=URI&raw=1`
+
+   That path and those parameters are the lookup in the [json-doh-proxy OpenAPI spec](https://github.com/james-stevens/json-doh-proxy/blob/master/openapi.yaml). `raw=1` asks for base64 wire RDATA (priority, weight, target). DNSSEC is not checked here; the answer is accepted.
+
+   HTTPS targets are tried lowest priority first, then highest weight. The site is not scraped when a URI target was present. `http` targets are ignored. If every HTTPS target is a definite miss or a block, the result is 404.
+
+2. **The site itself**, when there is no HTTPS URI target. Fetch `https://<domain>/` and read `<link rel="icon">`, `shortcut icon` and `apple-touch-icon`. Then try `https://<domain>/apple-touch-icon.png` and `https://<domain>/favicon.ico`. Keep the largest image Pillow can open.
+
+There is no Google or DuckDuckGo favicon fetch.
+
+Fetches are HTTPS only, with a 5 second budget, at most 3 redirects, and at most 1 MB. Before each connection, including after a redirect, the resolved addresses are checked. A private, loopback, link-local or other non-public address is refused. The connection goes to an address that passed that check.
+
+SVG is skipped. An ICO contributes its largest frame. The output is always 128×128: smaller icons stay their own size, larger ones are scaled down to fit, and the rest of the canvas is transparent.
+
+A `cf-mitigated: challenge` header, or an HTTP 403, 429 or 503 from the origin, is a block. That body is not parsed. A block is cached as a miss (404). Timeouts and other network errors are 503 and are not cached. 404 is returned only when every step was a definite miss or a block.
+
+The container's DNS is the system resolver. Point it at the Is this you resolver (`docker run --dns`) so Handshake names resolve for these fetches. The URI lookup does not use that resolver; it uses the JSON DNS API, which answers for both ICANN and Handshake names.
+
+The public API at `https://api.isthisyou.org/` currently answers the same query parameters on `GET /` and returns 404 for `/resolv`. It also rejects a name that contains an underscore, so `_icon.<domain>` is not a valid query there yet. A 4xx from the API counts as no URI record, and the service uses the site's own icons.
 
 ## Cache
 
-Both directories live under `/opt/data` (bind-mount this).
-
-| Path | Meaning | Kept |
+| Path | What | Kept |
 | --- | --- | --- |
-| `/opt/data/icons/<domain>.png` | icon | 30 days |
+| `/opt/data/icons/<domain>.png` | the PNG | 30 days |
 | `/opt/data/miss/<domain>` | empty miss marker | 1 day |
 
-nginx serves either file itself. A miss marker is returned as 404. A daily cron job deletes expired files:
+nginx serves the PNG with `try_files`. A miss marker becomes the 404, so the application is not called again. A daily cron deletes expired files:
 
 ```
-find /opt/data/icons -type f -mtime +29 -delete
-find /opt/data/miss -type f -mtime +0 -delete
+find /opt/data/icons -type f -mtime +30 -delete
+find /opt/data/miss -type f -mtime +1 -delete
 ```
-
-`+29` and `+0` are whole days rounded down, so those are 30 days and 1 day.
 
 ## Run
 
+The root filesystem is read-only. `/tmp` and `/run` are symlinks to `/dev/shm`. The process writes only to `/opt/data` and that tmpfs.
+
 ```bash
-docker run --read-only \
-  --tmpfs /dev/shm:rw,nosuid,nodev,size=64m \
-  -v /srv/icon-cache:/opt/data \
-  --dns 192.0.2.53 \
+mkdir -p data
+docker run --rm --read-only \
+  --name is-this-you-icon-cache \
+  --tmpfs /dev/shm:rw,noexec,nosuid,size=64m \
+  -v "$(pwd)/data:/opt/data" \
+  --dns <is-this-you-resolver> \
   -p 80:80 \
   -e CHROME_EXTENSION_ORIGIN=chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
   jamesstevens/is-this-you-icon-cache
 ```
 
-Replace `192.0.2.53` with the Is this you resolver. The image listens on port 80. The root filesystem is read-only; the process writes only to `/opt/data` and the `/dev/shm` tmpfs (`/tmp` and `/run` point there).
+`--dns` is the Is this you resolver, so HTTPS fetches of Handshake names work.
 
-`CHROME_EXTENSION_ORIGIN` is optional. One or more `chrome-extension://` origins (32 characters, `a`–`p`), separated by commas. An empty value allows no Chrome extension.
+To watch syslog on the console instead of `/opt/data/logs/messages`:
 
-| Variable | Default | Effect |
+```bash
+docker run --rm --read-only \
+  --name is-this-you-icon-cache \
+  --tmpfs /dev/shm:rw,noexec,nosuid,size=64m \
+  -v "$(pwd)/data:/opt/data" \
+  --dns <is-this-you-resolver> \
+  -e SYSLOG_STDOUT=Y \
+  -p 80:80 \
+  jamesstevens/is-this-you-icon-cache
+```
+
+## Environment
+
+| Variable | Default | |
 | --- | --- | --- |
-| `DNS_API_BASE` | `https://api.isthisyou.org/` | JSON DNS API endpoint. The `name` and `type` query parameters are added to this URL. |
-| `CHROME_EXTENSION_ORIGIN` | empty | Chrome extension origins allowed by the Referer check. |
-| `SYSLOG_SERVER` | empty | Send syslog to this host. |
-| `SYSLOG_STDOUT` | empty | When `Y`, and `SYSLOG_SERVER` is unset, write syslog to stdout. |
+| `JSON_DNS_API` | `https://api.isthisyou.org/` | Base URL of the JSON DNS API. The lookup path `/resolv` is appended. |
+| `CHROME_EXTENSION_ORIGIN` | empty | One `chrome-extension://` origin allowed to embed icons. |
+| `SYSLOG_SERVER` | empty | Forward syslog to this host. |
+| `SYSLOG_STDOUT` | empty | `Y` writes syslog to stdout. Ignored when `SYSLOG_SERVER` is set. |
 
-Otherwise syslog is `/opt/data/log/syslog`. Lookups are not logged. nginx access logging is off. Errors go to syslog.
-
-The build id is `/usr/local/etc/build.txt`.
+When neither syslog variable is set, logs go to `/opt/data/logs/messages`.
 
 ## Build
 
-`build.txt` is generated at build time and is not in git.
+`./dkmk` writes `build.txt` from `date +%Y%m%d.%H%M` and builds the local image `is-this-you-icon-cache`. `build.txt` is not committed. The image is Alpine 3.24. Python comes from Alpine `py3-*` packages.
 
-```bash
-./dkmk
-```
-
-That writes `build.txt` from `date +%Y%m%d.%H%M` and builds `jamesstevens/is-this-you-icon-cache`.
-
-## Tests
-
-```bash
-python3 -m pip install -r requirements-dev.txt
-ruff check
-python3 -m yapf --diff --recursive python tests
-python3 -m pytest
-python3 -m openapi_spec_validator openapi.yaml
-```
-
-GitHub Actions also builds the image and checks a running container: a real domain returns a 128×128 PNG, a name that does not exist returns 404 and a miss marker, a bad name returns 400, a foreign Referer returns 403, and the second request is served from disk.
+The HTTP API is described in `openapi.yaml`.

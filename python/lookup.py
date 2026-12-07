@@ -1,117 +1,114 @@
-"""Resolve one normalised domain to a PNG, or to a definite miss."""
+"""Find one icon for a domain.
 
-import time
+A URI record at `_icon.<domain>` wins: its HTTPS targets are tried in priority order and the
+site is not scraped. Otherwise the homepage is read for icon links, then
+`/apple-touch-icon.png` and `/favicon.ico`. The largest image Pillow accepts is kept.
+A timeout with no image is temporary. A definite miss from every step is a miss.
+"""
 
-from cachestore import store_hit, store_miss
-from dnsapi import lookup_uri_urls
-from errors import TemporaryFailure
-from httpfetch import Blocked, NotFound, Unusable, fetch
-from images import open_icon, render_128
+import os
+from dataclasses import dataclass
+from enum import Enum
+
+from dnsuri import ApiKind, query_icon_uri
+from fetch import FetchKind, FetchResult, fetch_http, fetch_site
+from images import to_png128
 from page import icon_links
 
-LOOKUP_BUDGET_S = 20.0
-_DATA_ROOT = "/opt/data"
+MAX_PAGE_ICONS = 8
+DEFAULT_API = "https://api.isthisyou.org/"
 
 
-def lookup_domain(name: str, data_root: str = _DATA_ROOT) -> bytes | None:
-    """Return PNG bytes, or None when every step was a definite miss.
-
-    Raises TemporaryFailure when a timeout or network error means the result
-    must not be cached. A URI record that yields an HTTPS URL wins outright:
-    the site is not consulted.
-    """
-    deadline = time.monotonic() + LOOKUP_BUDGET_S
-    urls = lookup_uri_urls(name)
-    if urls:
-        return _first_icon(name, urls, deadline, data_root)
-    candidates, saw_temporary = _site_candidates(name, deadline)
-    return _largest_icon(name, candidates, deadline, data_root, saw_temporary)
+class ResultKind(Enum):
+    ICON = "icon"
+    MISS = "miss"
+    TEMPORARY = "temporary"
 
 
-def _site_candidates(name: str, deadline: float) -> tuple[list[str], bool]:
-    page = f"https://{name}/"
-    saw_temporary = False
-    links: list[str] = []
+@dataclass(frozen=True)
+class LookupResult:
+    kind: ResultKind
+    png: bytes = b""
+
+
+def _call(fetch, url):
     try:
-        _status, _headers, body, final = fetch(page, deadline)
-    except TemporaryFailure:
+        return fetch(url)
+    except (OSError, UnicodeError, ValueError, TypeError):
+        return FetchResult(FetchKind.TEMPORARY, final_url=url)
+
+
+def _candidates(name: str, hrefs: list[str]) -> list[str]:
+    chosen: list[str] = []
+    for href in hrefs:
+        if href in chosen:
+            continue
+        chosen.append(href)
+        if len(chosen) >= MAX_PAGE_ICONS:
+            break
+    for extra in ("https://" + name + "/apple-touch-icon.png", "https://" + name + "/favicon.ico"):
+        if extra not in chosen:
+            chosen.append(extra)
+    return chosen
+
+
+def _from_uris(urls: tuple[str, ...], fetch) -> LookupResult:
+    saw_temporary = False
+    for url in urls:
+        got = _call(fetch, url)
+        if got.kind == FetchKind.OK:
+            icon = to_png128(got.body)
+            if icon is not None:
+                return LookupResult(ResultKind.ICON, icon.png)
+            continue
+        if got.kind == FetchKind.TEMPORARY:
+            saw_temporary = True
+    if saw_temporary:
+        return LookupResult(ResultKind.TEMPORARY)
+    return LookupResult(ResultKind.MISS)
+
+
+def _from_site(name: str, fetch, saw_temporary: bool) -> LookupResult:
+    page_url = "https://" + name + "/"
+    page = _call(fetch, page_url)
+    hrefs: list[str] = []
+    if page.kind == FetchKind.OK:
+        hrefs = icon_links(page.body, page.final_url or page_url)
+    elif page.kind == FetchKind.TEMPORARY:
         saw_temporary = True
-    except (NotFound, Blocked, Unusable):
-        pass
-    else:
-        links = icon_links(body.decode("utf-8", "replace"), final)
-    well_known = [
-        f"https://{name}/apple-touch-icon.png",
-        f"https://{name}/favicon.ico",
-    ]
-    return _dedupe(links + well_known), saw_temporary
-
-
-def _first_icon(name: str, urls: list[str], deadline: float, data_root: str) -> bytes | None:
-    saw_temporary = False
-    for url in urls:
-        try:
-            image = _fetch_image(url, deadline)
-        except TemporaryFailure:
-            saw_temporary = True
-            continue
-        png = None if image is None else render_128(image)
-        if image is not None:
-            image.close()
-        if png:
-            store_hit(data_root, name, png)
-            return png
-    if saw_temporary:
-        raise TemporaryFailure("uri")
-    store_miss(data_root, name)
-    return None
-
-
-def _largest_icon(name: str, urls: list[str], deadline: float, data_root: str, saw_temporary: bool) -> bytes | None:
-    best = None
     best_area = -1
-    for url in urls:
-        try:
-            image = _fetch_image(url, deadline)
-        except TemporaryFailure:
+    best = b""
+    for url in _candidates(name, hrefs):
+        got = _call(fetch, url)
+        if got.kind == FetchKind.TEMPORARY:
             saw_temporary = True
             continue
-        if image is None:
+        if got.kind != FetchKind.OK:
             continue
-        area = image.size[0] * image.size[1]
-        if area > best_area:
-            if best is not None:
-                best.close()
-            best = image
-            best_area = area
-        else:
-            image.close()
-    png = None if best is None else render_128(best)
-    if best is not None:
-        best.close()
-    if png:
-        store_hit(data_root, name, png)
-        return png
+        icon = to_png128(got.body)
+        if icon is None or icon.area <= best_area:
+            continue
+        best_area = icon.area
+        best = icon.png
+    if best:
+        return LookupResult(ResultKind.ICON, best)
     if saw_temporary:
-        raise TemporaryFailure("fetch")
-    store_miss(data_root, name)
-    return None
+        return LookupResult(ResultKind.TEMPORARY)
+    return LookupResult(ResultKind.MISS)
 
 
-def _fetch_image(url: str, deadline: float):
+def _live_api(name: str) -> tuple[ApiKind, tuple[str, ...]]:
+    base = os.environ.get("JSON_DNS_API", DEFAULT_API)
+    return query_icon_uri(name, base, fetch_http)
+
+
+def lookup_icon(name: str, fetch=None, api=None) -> LookupResult:
+    fetch = fetch if fetch is not None else fetch_site
+    api = api if api is not None else _live_api
     try:
-        _status, _headers, body, _final = fetch(url, deadline)
-    except (NotFound, Blocked, Unusable):
-        return None
-    return open_icon(body)
-
-
-def _dedupe(urls: list[str]) -> list[str]:
-    seen = set()
-    ordered = []
-    for url in urls:
-        if url in seen:
-            continue
-        seen.add(url)
-        ordered.append(url)
-    return ordered
+        api_kind, urls = api(name)
+    except (OSError, UnicodeError, ValueError, TypeError):
+        api_kind, urls = ApiKind.TEMPORARY, ()
+    if api_kind == ApiKind.FOUND and urls:
+        return _from_uris(urls, fetch)
+    return _from_site(name, fetch, saw_temporary=api_kind == ApiKind.TEMPORARY)

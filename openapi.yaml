@@ -1,31 +1,61 @@
-openapi: 3.0.3
+openapi: 3.1.0
 info:
   title: Is this you icon cache
   version: "1.0.0"
+  summary: A site's icon as a 128x128 PNG.
   license:
     name: MIT
+    identifier: MIT
   description: |
-    HTTP API of the icon cache. TLS terminates in front of this server.
+    `GET /{name}` returns the icon for a DNS name as `image/png`.
 
-    `GET /{name}` returns the icon for one DNS name. The caller must already
-    have normalised `name`: lowercase, punycode (A-labels), a valid LDH name,
-    and no trailing dot. Other spellings are rejected with 400.
+    The name is one path segment. The caller sends it already normalised: lowercase,
+    punycode (A-labels), a valid LDH name, and no trailing dot. Anything else is 400.
+    A trailing dot is rejected; it is not treated as a DNS root.
 
-    Cache hits are files on disk. A miss is an empty marker file, served as 404.
+    TLS terminates in front of this service. The container listens on HTTP port 80.
+
+    nginx serves a cached icon or a cached miss without calling the application.
+    A foreign Referer is 403. Each client IP is limited to about 10 requests per second
+    with a burst of 10; the extra requests are 429.
+
+    Lookups are not written to the access log.
+
 servers:
-  - url: http://icons.isthisyou.org
-    description: Public service, reached through the TLS shedder.
+  - url: https://icons.isthisyou.org
+    description: Public name. The container itself is plain HTTP.
+
+tags:
+  - name: Icon
+    description: One icon, addressed by DNS name.
 
 paths:
   /{name}:
     get:
+      tags: [Icon]
       operationId: getIcon
       summary: Fetch a site icon
+      description: |
+        Returns the cached PNG when one is stored. Otherwise looks up a URI record at
+        `_icon.{name}` and, when that does not supply an HTTPS icon, the site's own
+        icons. The body of a 200 response is a 128x128 PNG.
       parameters:
-        - $ref: "#/components/parameters/Name"
+        - $ref: "#/components/parameters/name"
+        - $ref: "#/components/parameters/referer"
       responses:
         "200":
-          $ref: "#/components/responses/Icon"
+          description: A 128x128 PNG icon.
+          headers:
+            Cache-Control:
+              description: Clients and the shedder may cache the icon for a day.
+              schema:
+                type: string
+                const: max-age=86400
+          content:
+            image/png:
+              schema:
+                type: string
+                contentMediaType: image/png
         "400":
           $ref: "#/components/responses/BadName"
         "403":
@@ -33,23 +63,29 @@ paths:
         "404":
           $ref: "#/components/responses/NoIcon"
         "429":
-          $ref: "#/components/responses/TooMany"
+          $ref: "#/components/responses/RateLimited"
         "503":
           $ref: "#/components/responses/Unavailable"
     head:
+      tags: [Icon]
       operationId: headIcon
-      summary: Fetch a site icon's headers
+      summary: Fetch icon headers
       description: Same status and headers as GET. The body is empty.
       parameters:
-        - $ref: "#/components/parameters/Name"
+        - $ref: "#/components/parameters/name"
+        - $ref: "#/components/parameters/referer"
       responses:
         "200":
-          description: Headers for a cached or freshly fetched icon. The body is empty.
+          description: Headers for a 128x128 PNG icon. The body is empty.
           headers:
             Cache-Control:
-              $ref: "#/components/headers/IconCache"
-            X-Cache:
-              $ref: "#/components/headers/CacheState"
+              schema:
+                type: string
+                const: max-age=86400
+            Content-Type:
+              schema:
+                type: string
+                const: image/png
         "400":
           $ref: "#/components/responses/BadName"
         "403":
@@ -57,112 +93,105 @@ paths:
         "404":
           $ref: "#/components/responses/NoIcon"
         "429":
-          $ref: "#/components/responses/TooMany"
+          $ref: "#/components/responses/RateLimited"
         "503":
           $ref: "#/components/responses/Unavailable"
 
 components:
   parameters:
-    Name:
+    name:
       name: name
       in: path
       required: true
       description: |
-        DNS name, already normalised by the caller. Lowercase LDH labels,
-        punycode for internationalised names, no trailing dot.
+        Lowercase LDH DNS name in punycode, with no trailing dot. Labels are 1 to 63
+        characters, start and end with a letter or digit, and contain only letters,
+        digits and hyphens. The whole name is at most 253 characters.
       schema:
         type: string
         minLength: 1
         maxLength: 253
         pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
-      example: example.com
-
-  headers:
-    IconCache:
-      description: Browsers and proxies may reuse a fetched icon for one day.
+      examples:
+        host:
+          value: example.com
+        punycode:
+          value: xn--bcher-kva.example
+    referer:
+      name: Referer
+      in: header
+      required: false
+      description: |
+        Allowed when it is missing, when it is an `http` or `https` page on
+        `isthisyou.org` or a subdomain, when it is any `moz-extension://` origin,
+        or when it is the Chrome extension origin in `CHROME_EXTENSION_ORIGIN`.
+        Any other value is 403. Enforced by nginx before the cache.
       schema:
         type: string
-        example: max-age=86400
-    MissCache:
-      description: A definite miss may be reused for one hour.
-      schema:
-        type: string
-        example: max-age=3600
-    NoStore:
-      description: This response must not be stored.
-      schema:
-        type: string
-        example: no-store
-    CacheState:
-      description: HIT when nginx served a stored file. MISS when the app did the lookup.
-      schema:
-        type: string
-        enum: [HIT, MISS]
+      examples:
+        site:
+          value: https://www.isthisyou.org/search
+        firefox:
+          value: moz-extension://8f4e2c1a-aaaa-bbbb-cccc-ddddeeeeffff/popup.html
 
   responses:
-    Icon:
-      description: A 128 by 128 PNG, aspect ratio kept, transparent padding.
-      headers:
-        Cache-Control:
-          $ref: "#/components/headers/IconCache"
-        X-Cache:
-          $ref: "#/components/headers/CacheState"
-      content:
-        image/png:
-          schema:
-            type: string
-            format: binary
     BadName:
-      description: The path is not a normalised DNS name. Not cached.
+      description: The path is not a normalised LDH name. Nothing is cached.
       headers:
         Cache-Control:
-          $ref: "#/components/headers/NoStore"
+          schema:
+            type: string
+            const: no-store
       content:
         text/plain:
           schema:
             type: string
-            example: bad name
+            const: "bad name\n"
     Forbidden:
-      description: |
-        The Referer header is not allowed. Produced by nginx, including on a cache hit.
-        A missing Referer is allowed.
-      headers:
-        Cache-Control:
-          $ref: "#/components/headers/NoStore"
+      description: The Referer is not allowed. The cache is not consulted.
       content:
         text/plain:
           schema:
             type: string
-            example: forbidden
+            const: "forbidden\n"
     NoIcon:
-      description: No usable icon. Stored as a miss marker and served from disk on the next request.
+      description: |
+        No icon was found, or the origin answered with a block (HTTP 403, 429 or 503,
+        or `cf-mitigated: challenge`). A miss marker is stored and later requests are
+        404 for about a day.
       headers:
         Cache-Control:
-          $ref: "#/components/headers/MissCache"
-        X-Cache:
-          $ref: "#/components/headers/CacheState"
+          schema:
+            type: string
+            const: max-age=3600
       content:
         text/plain:
           schema:
             type: string
-            example: no icon
-    TooMany:
-      description: This client IP exceeded about 10 requests per second. Produced by nginx.
+            const: "no icon\n"
+    RateLimited:
+      description: More than about 10 requests per second from this client IP, after a burst of 10.
       headers:
         Cache-Control:
-          $ref: "#/components/headers/NoStore"
+          schema:
+            type: string
+            const: no-store
       content:
         text/plain:
           schema:
             type: string
-            example: too many requests
+            const: "rate limited\n"
     Unavailable:
-      description: Temporary failure (timeout or network error). Not cached.
+      description: |
+        A timeout, DNS failure or network error, and no icon was obtained.
+        Nothing is written to the cache.
       headers:
         Cache-Control:
-          $ref: "#/components/headers/NoStore"
+          schema:
+            type: string
+            const: no-store
       content:
         text/plain:
           schema:
             type: string
-            example: unavailable
+            const: "unavailable\n"

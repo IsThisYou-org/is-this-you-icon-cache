@@ -1,42 +1,57 @@
-#!/bin/sh
+#! /bin/sh
+
 set -eu
 
 i=0
-while [ ! -S /dev/shm/icon.sock ]; do
-    i=$((i + 1))
-    if [ "$i" -gt 200 ]; then
-        exec sleep 13
-    fi
-    sleep 0.1
+while ! test -S /dev/log
+do
+	i=$((i + 1))
+	if test "$i" -gt 15
+	then
+		exec sleep 31
+	fi
+	sleep 1
 done
 
-mkdir -p /dev/shm/nginx-client /dev/shm/nginx-proxy /dev/shm/nginx-fastcgi /dev/shm/nginx-uwsgi /dev/shm/nginx-scgi
+mkdir -p /dev/shm/nginx-client /dev/shm/nginx-proxy /dev/shm/nginx-fastcgi \
+	/dev/shm/nginx-uwsgi /dev/shm/nginx-scgi || exec sleep 31
 
-if ! python3 - << 'PY'
-import os
-import re
-from pathlib import Path
+chrome=""
+origin=${CHROME_EXTENSION_ORIGIN:-}
+case "$origin" in
+"")
+	;;
+chrome-extension://????????????????????????????????)
+	id=${origin#chrome-extension://}
+	case "$id" in
+	*[!a-p]*)
+		logger -t start_nginx "CHROME_EXTENSION_ORIGIN is not a Chrome extension origin"
+		;;
+	*)
+		chrome="    \"~*^chrome-extension://${id}(/.*)?\$\" 1;"
+		;;
+	esac
+	;;
+*)
+	logger -t start_nginx "CHROME_EXTENSION_ORIGIN is not a Chrome extension origin"
+	;;
+esac
 
-template = Path("/usr/local/etc/nginx.conf.template").read_text(encoding="utf-8")
-origin_re = re.compile(r"^chrome-extension://[a-p]{32}$")
-lines = []
-raw = os.environ.get("CHROME_EXTENSION_ORIGIN", "")
-for part in raw.replace(" ", ",").split(","):
-    origin = part.strip()
-    if not origin:
-        continue
-    if origin_re.fullmatch(origin) is None:
-        raise SystemExit(2)
-    lines.append(f"        ~*^{origin}([/#?]|$) 0;")
-rendered = template.replace("__CHROME_REFERERS__", "\n".join(lines))
-Path("/dev/shm/nginx.conf").write_text(rendered, encoding="utf-8")
-PY
+cat > /dev/shm/referer-map.conf <<EOF
+map \$http_referer \$referer_ok {
+    default 0;
+    ""      1;
+    "~*^https?://([a-z0-9-]+\\.)*isthisyou\\.org(:[0-9]+)?(/.*)?\$" 1;
+    "~*^moz-extension://.+" 1;
+${chrome}
+}
+EOF
+
+if ! /usr/sbin/nginx -t -c /etc/nginx/nginx.conf > /tmp/nginx-test 2>&1
 then
-    exec sleep 13
+	logger -t start_nginx "$(cat /tmp/nginx-test)" || true
+	logger -t start_nginx "nginx config test failed" || true
+	exec sleep 31
 fi
 
-if ! nginx -t -c /dev/shm/nginx.conf; then
-    exec sleep 13
-fi
-
-exec nginx -c /dev/shm/nginx.conf
+exec /usr/sbin/nginx -c /etc/nginx/nginx.conf -g "daemon off;"

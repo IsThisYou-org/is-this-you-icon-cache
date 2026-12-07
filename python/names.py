@@ -1,18 +1,19 @@
-"""Accept only names the caller has already normalised.
+"""LDH DNS name checks.
 
-A name must be lowercase LDH (letters, digits, hyphens), already in punycode
-when it is internationalised, with no trailing dot. Anything else is rejected.
+Callers normalise the name before they ask: lowercase, punycode (A-labels), no trailing dot.
+This module rejects anything else. A trailing dot is not a root-relative form; it is just invalid.
 """
 
 import re
 
 _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_MAX_LENGTH = 253
 
 
-def is_valid_name(name: str) -> bool:
-    if not isinstance(name, str) or not name or len(name) > 253:
+def is_valid_dns_name(name: str) -> bool:
+    """True for a lowercase LDH name with no trailing dot."""
+    if not isinstance(name, str) or not name or len(name) > _MAX_LENGTH:
         return False
-    if name.startswith(".") or name.endswith("."):
+    if name.endswith(".") or name.startswith("."):
         return False
-    labels = name.split(".")
-    return all(_LABEL.fullmatch(label) is not None for label in labels)
+    return all(_LABEL.fullmatch(label) is not None for label in name.split("."))

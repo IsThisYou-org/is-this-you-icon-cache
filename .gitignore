@@ -1,6 +1,8 @@
 build.txt
 __pycache__/
-*.py[cod]
-.pytest_cache/
+*.pyc
 .ruff_cache/
-.venv/
+.pytest_cache/
+.coverage
+htmlcov
+data/

@@ -1,21 +1,27 @@
-"""Bot-challenge responses are misses, and their bodies are never parsed."""
+"""Decide whether an origin response is an icon, a block, or a failure.
 
-_BLOCKED_STATUS = frozenset({403, 429, 503})
+A Cloudflare challenge, or an HTTP 403, 429 or 503, is a block. The body is not an icon page.
+"""
 
-
-def header_value(headers, name: str) -> str:
-    if not headers:
-        return ""
-    wanted = name.lower()
-    pairs = headers.items() if hasattr(headers, "items") else headers
-    for key, value in pairs:
-        if str(key).lower() == wanted:
-            return "" if value is None else str(value)
-    return ""
+_REDIRECTS = {301, 302, 303, 307, 308}
 
 
-def is_challenge(status: int, headers) -> bool:
-    mitigated = header_value(headers, "cf-mitigated").strip().lower()
-    if mitigated == "challenge":
-        return True
-    return status in _BLOCKED_STATUS
+def classify_response(status: int, headers) -> str:
+    """Return ok, blocked, redirect, absent, or temporary.
+
+    `headers` is an iterable of (name, value) pairs. Names are compared case-insensitively.
+    """
+    for name, value in headers:
+        if name.lower() == "cf-mitigated" and value.strip().lower() == "challenge":
+            return "blocked"
+    if status in (403, 429, 503):
+        return "blocked"
+    if status in _REDIRECTS:
+        return "redirect"
+    if 200 <= status < 300:
+        return "ok"
+    if status == 408:
+        return "temporary"
+    if 400 <= status < 500:
+        return "absent"
+    return "temporary"

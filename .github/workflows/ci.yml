@@ -4,9 +4,10 @@ on:
   push:
     branches: [master]
   pull_request:
+    branches: [master]
 
 jobs:
-  python:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,7 +28,10 @@ jobs:
       - name: Unit tests
         run: python3 -m pytest
 
-  openapi:
+      - name: Validate the OpenAPI document
+        run: python3 -m openapi_spec_validator openapi.yaml
+
+  image:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,42 +40,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Validate the OpenAPI document
-        run: |
-          python3 -m pip install openapi-spec-validator==0.7.2
-          python3 -m openapi_spec_validator openapi.yaml
+      - name: Install Pillow for the image check
+        run: python3 -m pip install pillow==13.0.0
 
-  image:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Build
-        run: |
-          set -euo pipefail
-          date +%Y%m%d.%H%M > build.txt
-          docker build -t is-this-you-icon-cache:ci .
-
-      - name: Run
-        run: |
-          set -euo pipefail
-          mkdir -p data
-          docker run -d --name icon-ci \
-            --read-only \
-            --tmpfs /dev/shm:rw,nosuid,nodev,size=64m \
-            -v "$PWD/data:/opt/data" \
-            -e CHROME_EXTENSION_ORIGIN=chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
-            -p 127.0.0.1:8080:80 \
-            is-this-you-icon-cache:ci
-
-      - name: Live checks
-        run: |
-          set -euo pipefail
-          BASE_URL=http://127.0.0.1:8080 \
-            DATA_DIR="$PWD/data" \
-            CHROME_EXTENSION_ORIGIN=chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
-            sh tests/live.sh
-
-      - name: Container logs
-        if: failure()
-        run: docker logs icon-ci || true
+      # tests/functional.sh writes build.txt with `date +%Y%m%d.%H%M`, builds the
+      # image, and checks a live container.
+      - name: Build the image and run functional tests
+        run: bash tests/functional.sh

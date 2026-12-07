@@ -1,21 +1,26 @@
-from challenge import is_challenge
+"""Bot challenges and error statuses."""
+
+from challenge import classify_response
 
 
-def test_cloudflare_challenge_header_blocks_any_status():
-    assert is_challenge(200, {"cf-mitigated": "challenge"})
-    assert is_challenge(200, {"CF-Mitigated": "Challenge"})
-    assert is_challenge(200, [("Cf-Mitigated", " challenge ")])
+def test_cloudflare_challenge_header_is_a_block():
+    assert classify_response(200, [("cf-mitigated", "challenge")]) == "blocked"
+    assert classify_response(200, [("CF-Mitigated", " Challenge ")]) == "blocked"
+    assert classify_response(404, [("cf-mitigated", "challenge")]) == "blocked"
 
 
-def test_blocked_statuses_are_challenges():
-    assert is_challenge(403, {})
-    assert is_challenge(429, {})
-    assert is_challenge(503, {"server": "cloudflare"})
+def test_block_statuses():
+    assert classify_response(403, []) == "blocked"
+    assert classify_response(429, []) == "blocked"
+    assert classify_response(503, []) == "blocked"
 
 
-def test_ordinary_responses_are_not_challenges():
-    assert not is_challenge(200, {})
-    assert not is_challenge(200, {"cf-mitigated": "managed"})
-    assert not is_challenge(404, {})
-    assert not is_challenge(500, {})
-    assert not is_challenge(200, None)
+def test_ordinary_statuses():
+    assert classify_response(200, [("content-type", "image/png")]) == "ok"
+    assert classify_response(404, []) == "absent"
+    assert classify_response(410, []) == "absent"
+    assert classify_response(401, []) == "absent"
+    assert classify_response(301, [("location", "https://example.com/a")]) == "redirect"
+    assert classify_response(408, []) == "temporary"
+    assert classify_response(502, []) == "temporary"
+    assert classify_response(500, []) == "temporary"

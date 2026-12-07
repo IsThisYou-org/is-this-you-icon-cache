@@ -1,15 +1,10 @@
-#!/bin/sh
-# Prepare the writable cache, then hand PID 1 to busybox init.
+#! /bin/sh
+# Prepare the writable cache and hand the container to busybox init.
+
 set -eu
 
-if ! mkdir -p /opt/data/icons /opt/data/miss /opt/data/log; then
-    exec sleep 10
-fi
-if ! chown nginx:nginx /opt/data/icons /opt/data/miss; then
-    exec sleep 10
-fi
-chmod 755 /opt/data/icons /opt/data/miss /opt/data/log || exec sleep 10
-touch /opt/data/log/syslog || exec sleep 10
-chmod 644 /opt/data/log/syslog || exec sleep 10
+mkdir -p /opt/data/icons /opt/data/miss /opt/data/logs || exec sleep 33
+chown nginx:nginx /opt/data/icons /opt/data/miss /opt/data/logs || exec sleep 33
+chmod 755 /opt/data /opt/data/icons /opt/data/miss /opt/data/logs || exec sleep 33
 
 exec /sbin/init
