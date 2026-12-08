@@ -30,7 +30,7 @@ The path is one DNS name. The caller has already normalised it: lowercase, punyc
 nginx allows a request when the Referer is any of:
 
 - missing
-- an `http` or `https` page on `isthisyou.org` or a subdomain
+- an `http` or `https` page on `REFERER_DOMAIN` or a subdomain (default `isthisyou.org`)
 - any `moz-extension://` origin
 - the Chrome extension origin in `CHROME_EXTENSION_ORIGIN` (`chrome-extension://` plus 32 characters `a`–`p`)
 
@@ -62,7 +62,7 @@ SVG is skipped. An ICO contributes its largest frame. The output is always 128×
 
 A `cf-mitigated: challenge` header, or an HTTP 403, 429 or 503 from the origin, is a block. That body is not parsed. A block is cached as a miss (404). Timeouts and other network errors are 503 and are not cached. 404 is returned only when every step was a definite miss or a block.
 
-The container's DNS is the system resolver. Point it at the Is this you resolver (`docker run --dns`) so Handshake names resolve for these fetches. The URI lookup does not use that resolver; it uses the JSON DNS API, which answers for both ICANN and Handshake names.
+These fetches use the system resolver. Handshake names resolve only when `--dns` points at a resolver with Handshake support (for example the Is this you resolvers). With an ordinary ICANN-only resolver, Handshake domains do not resolve. The URI lookup does not use that resolver; it uses the JSON DNS API, which answers for both ICANN and Handshake names.
 
 The public API at `https://api.isthisyou.org/` currently answers the same query parameters on `GET /` and returns 404 for `/resolv`. It also rejects a name that contains an underscore, so `_icon.<domain>` is not a valid query there yet. A 4xx from the API counts as no URI record, and the service uses the site's own icons.
 
@@ -96,7 +96,7 @@ docker run --rm --read-only \
   jamesstevens/is-this-you-icon-cache
 ```
 
-`--dns` is the Is this you resolver, so HTTPS fetches of Handshake names work.
+`--dns` has to be a resolver with Handshake support, such as the Is this you resolvers. An ordinary ICANN-only resolver will not resolve Handshake names.
 
 To watch syslog on the console instead of `/opt/data/logs/messages`:
 
@@ -116,6 +116,7 @@ docker run --rm --read-only \
 | Variable | Default | |
 | --- | --- | --- |
 | `JSON_DNS_API` | `https://api.isthisyou.org/` | Base URL of the JSON DNS API. The lookup path `/resolv` is appended. |
+| `REFERER_DOMAIN` | `isthisyou.org` | One DNS name. Pages on that name and its subdomains may send a Referer. |
 | `CHROME_EXTENSION_ORIGIN` | empty | One `chrome-extension://` origin allowed to embed icons. |
 | `SYSLOG_SERVER` | empty | Forward syslog to this host. |
 | `SYSLOG_STDOUT` | empty | `Y` writes syslog to stdout. Ignored when `SYSLOG_SERVER` is set. |

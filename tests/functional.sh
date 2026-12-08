@@ -5,15 +5,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 name=icon-cache-ci
+name2=icon-cache-referer
 port=8080
+port2=8081
 data=$(mktemp -d)
+data2=$(mktemp -d)
 body=$(mktemp)
 hdr=$(mktemp)
 
 cleanup() {
 	docker exec "$name" chmod -R a+rwx /opt/data >/dev/null 2>&1 || true
-	docker rm -f "$name" >/dev/null 2>&1 || true
-	rm -rf "$data" "$body" "$hdr" || true
+	docker exec "$name2" chmod -R a+rwx /opt/data >/dev/null 2>&1 || true
+	docker rm -f "$name" "$name2" >/dev/null 2>&1 || true
+	rm -rf "$data" "$data2" "$body" "$hdr" || true
 }
 trap cleanup EXIT
 
@@ -101,5 +105,49 @@ code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
 	-H 'Referer: moz-extension://8f4e2c1a-aaaa-bbbb-cccc-ddddeeeeffff/popup.html' \
 	"$base/www.debian.org")
 test "$code" = "200" || fail "moz-extension referer status $code"
+
+# A container started with a different REFERER_DOMAIN allows that name only.
+docker run -d --name "$name2" --read-only \
+	--tmpfs /dev/shm:rw,noexec,nosuid,size=64m \
+	-v "$data2:/opt/data" \
+	--dns 1.1.1.1 --dns 8.8.8.8 \
+	-e SYSLOG_STDOUT=Y \
+	-e REFERER_DOMAIN=example.org \
+	-p "127.0.0.1:${port2}:80" \
+	is-this-you-icon-cache:ci
+
+base2="http://127.0.0.1:${port2}"
+ok=0
+for _ in $(seq 1 20); do
+	code=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$base2/Example.COM" || true)
+	if test "$code" = "400"; then
+		ok=1
+		break
+	fi
+	sleep 1
+done
+test "$ok" = 1 || fail "example.org container did not start (last ${code:-none})"
+
+if docker exec "$name2" grep -q isthisyou /dev/shm/referer-map.conf; then
+	fail "default domain is still in the referer map"
+fi
+docker exec "$name2" grep -qF 'example\.org' /dev/shm/referer-map.conf \
+	|| fail "example.org was not escaped into the referer map"
+
+referer_code() {
+	curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -H "Referer: $1" "$base2/Example.COM"
+}
+code=$(referer_code "https://example.org/")
+test "$code" = "400" || fail "example.org referer status $code"
+code=$(referer_code "https://www.example.org/search")
+test "$code" = "400" || fail "example.org subdomain referer status $code"
+code=$(referer_code "http://EXAMPLE.ORG/page")
+test "$code" = "400" || fail "example.org case referer status $code"
+code=$(referer_code "https://isthisyou.org/")
+test "$code" = "403" || fail "old default referer status $code"
+code=$(referer_code "https://notexample.org/")
+test "$code" = "403" || fail "example.org lookalike referer status $code"
+code=$(referer_code "https://example.org.evil.com/")
+test "$code" = "403" || fail "example.org suffix referer status $code"
 
 echo "functional tests passed"
