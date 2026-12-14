@@ -3,13 +3,15 @@
 A URI record at `_icon.<domain>` wins: its HTTPS targets are tried in priority order and the
 site is not scraped. Otherwise the homepage is read until `</head>` for icon links,
 `<meta itemprop="image">`, and a web app manifest. `/apple-touch-icon.png` and
-`/favicon.ico` are tried as well. A homepage that reaches the download cap is still parsed
-from the bytes that arrived.
+`/favicon.ico` are tried as well, on the host the page landed on. A homepage that reaches
+the download cap is still parsed from the bytes that arrived.
 
-When the homepage's first response redirects to a different host, that host is a fallback:
-it is searched only when the requested host produced no icon. A small icon from the requested
-host is kept. The homepage fetch follows at most one cross-host redirect and does not repeat
-the search on a further host. Within one host, the largest image Pillow accepts is kept.
+`www.example.com` and `example.com` are the same host, either way. A redirect between them
+is an ordinary same-host redirect: the page's icons are used at once.
+
+A redirect to any other host is one fallback. That host is searched only when this host
+produced no icon, so a small icon here is kept. The homepage fetch does not follow a second
+cross-host redirect. Within one host, the largest image Pillow accepts is kept.
 A timeout with no image is temporary. A definite miss from every step is a miss.
 """
 
@@ -18,7 +20,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from dnsuri import ApiKind, query_icon_uri
-from fetch import FetchKind, FetchResult, callable_accepts, fetch_http, fetch_site, hostname_of
+from fetch import FetchKind, FetchResult, callable_accepts, fetch_http, fetch_site, hostname_of, same_site
 from images import to_png128
 from manifest import manifest_icons
 from page import page_refs
@@ -150,23 +152,37 @@ def _largest(images: list[tuple[bytes, int, str]]) -> bytes:
 
 
 def _page_icons(fetch, page, host: str, saw_temporary: bool) -> tuple[list[str], bool]:
-    """Icons declared by `page` when its final host is `host`."""
+    """Icons declared by `page` when its final host is `host` (or its `www` name)."""
     final = page.final_url
-    if page.kind != FetchKind.OK or not host or hostname_of(final) != host:
+    if page.kind != FetchKind.OK or not host or not same_site(hostname_of(final), host):
         return [], saw_temporary
     return _discovered(fetch, page_refs(page.body, final), saw_temporary)
 
 
 def _fallback_host(name: str, page) -> str:
-    """The one other host a homepage redirect may fall back to."""
+    """The one other host a homepage redirect may fall back to.
+
+    `www` and the bare name are not another host.
+    """
     requested = name.lower()
     first = hostname_of(page.first_redirect) if page.first_redirect else ""
-    if first and first != requested:
+    if first and not same_site(first, requested):
         return first
     hop = page.redirect_host
-    if hop and hop != requested:
+    if hop and not same_site(hop, requested):
         return hop
     return ""
+
+
+def _site_hosts(name: str, page) -> list[str]:
+    """The requested name, plus the host the page landed on when that is its `www` name."""
+    hosts = [name.lower()]
+    if page.kind != FetchKind.OK or not page.final_url:
+        return hosts
+    final = hostname_of(page.final_url)
+    if final and final not in hosts and same_site(final, name):
+        hosts.append(final)
+    return hosts
 
 
 def _from_site(name: str, fetch, saw_temporary: bool) -> LookupResult:
@@ -174,19 +190,15 @@ def _from_site(name: str, fetch, saw_temporary: bool) -> LookupResult:
     page = _call(fetch, page_url, cross_host="once", head_only=True)
     if page.kind == FetchKind.TEMPORARY:
         saw_temporary = True
-    fallback = _fallback_host(name, page)
     discovered, saw_temporary = _page_icons(fetch, page, name.lower(), saw_temporary)
-    images, saw_temporary = _images(fetch, _candidates([name], discovered), saw_temporary)
-    # A URL on the requested host that only redirects onto the fallback host is that
-    # host's icon. It must not hide a larger icon declared by the fallback page.
-    own = [item for item in images if not fallback or item[2] != fallback]
-    if own:
-        return LookupResult(ResultKind.ICON, _largest(own))
+    images, saw_temporary = _images(fetch, _candidates(_site_hosts(name, page), discovered), saw_temporary)
+    if images:
+        return LookupResult(ResultKind.ICON, _largest(images))
+    fallback = _fallback_host(name, page)
     if fallback:
         discovered, saw_temporary = _page_icons(fetch, page, fallback, saw_temporary)
         extra, saw_temporary = _images(fetch, _candidates([fallback], discovered), saw_temporary)
-        borrowed = [item for item in images if item[2] == fallback]
-        best = _largest(borrowed + extra)
+        best = _largest(extra)
         if best:
             return LookupResult(ResultKind.ICON, best)
     if saw_temporary:
