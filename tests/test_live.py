@@ -50,3 +50,26 @@ def test_pinterest_com_icon_source_is_larger_than_16px():
     assert areas, "pinterest.com did not yield a real icon image"
     url, area = max(areas, key=lambda item: item[1])
     assert area > 16 * 16, f"pinterest.com icon source {url} is {area} pixels, not larger than 16x16"
+
+
+def test_wechat_com_icon_source_is_larger_than_16px():
+    areas = []
+
+    def fetch(url, cross_host="follow", head_only=False):
+        got = fetch_site(url, cross_host=cross_host, head_only=head_only)
+        if got.kind == FetchKind.OK:
+            icon = to_png128(got.body)
+            if icon is not None:
+                areas.append((url, icon.area))
+        return got
+
+    try:
+        result = lookup_icon("wechat.com", fetch=fetch)
+    except (OSError, TimeoutError):
+        pytest.skip("wechat.com lookup failed on the network")
+    if result.kind == ResultKind.TEMPORARY:
+        pytest.skip("wechat.com lookup failed on the network")
+    assert result.kind == ResultKind.ICON, "wechat.com lookup did not return an icon"
+    assert areas, "wechat.com did not yield a real icon image"
+    url, area = max(areas, key=lambda item: item[1])
+    assert area > 16 * 16, f"wechat.com icon source {url} is {area} pixels, not larger than 16x16"

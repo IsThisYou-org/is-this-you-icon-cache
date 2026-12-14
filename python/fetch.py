@@ -134,6 +134,15 @@ def hostname_of(url: str) -> str:
     return (urllib.parse.urlsplit(url).hostname or "").rstrip(".").lower()
 
 
+def same_site(left: str, right: str) -> bool:
+    """True when `left` and `right` are the same host, ignoring one leading `www.`."""
+
+    def bare(host: str) -> str:
+        return host.lower().rstrip(".").removeprefix("www.")
+
+    return bool(bare(left)) and bare(left) == bare(right)
+
+
 def _header(headers, name: str) -> str:
     key = name.lower()
     for item, value in headers:
@@ -279,7 +288,7 @@ def _exchange(url: str, resolver, transport, raw: bool, cross_host: str, head_on
                 return finish(FetchKind.ABSENT, status=status)
             if cross_host == "once" and redirects == 0:
                 first_redirect = nxt
-            different = hostname_of(nxt) != hostname_of(current)
+            different = not same_site(hostname_of(nxt), hostname_of(current))
             if different and cross_host == "once":
                 if redirect_host:
                     return finish(FetchKind.ABSENT, status=status)

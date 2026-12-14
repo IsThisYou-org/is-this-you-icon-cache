@@ -317,6 +317,53 @@ def test_small_original_icon_is_kept_instead_of_a_larger_redirect_host_icon():
     assert "https://accounts.google.com/favicon.ico" not in calls
 
 
+def test_apex_redirect_to_www_uses_the_larger_page_icon():
+    """wechat.com sends the browser to www, but the 16px favicon must not hide the page's icon."""
+    page = FetchResult(
+        FetchKind.OK,
+        body=b'<link rel="apple-touch-icon-precomposed" href="https://cdn.example/touch-180.png">',
+        final_url="https://www.wechat.com/en",
+        status=200,
+        first_redirect="https://www.wechat.com/en",
+    )
+
+    def fetch(url):
+        if url == "https://wechat.com/":
+            return page
+        if url in ("https://wechat.com/favicon.ico", "https://www.wechat.com/favicon.ico"):
+            return FetchResult(FetchKind.OK, body=RED, final_url="https://www.wechat.com/favicon.ico", status=200)
+        if url == "https://cdn.example/touch-180.png":
+            return _ok(GREEN, url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("wechat.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    image = Image.open(io.BytesIO(result.png))
+    assert image.getpixel((64, 64))[:3] == (0, 255, 0)
+
+
+def test_www_redirect_to_apex_uses_the_larger_page_icon():
+    page = FetchResult(
+        FetchKind.OK,
+        body=b'<link rel="apple-touch-icon" href="https://cdn.example/touch-180.png">',
+        final_url="https://wechat.com/",
+        status=200,
+        first_redirect="https://wechat.com/",
+    )
+
+    def fetch(url):
+        if url == "https://www.wechat.com/":
+            return page
+        if url in ("https://www.wechat.com/favicon.ico", "https://wechat.com/favicon.ico"):
+            return FetchResult(FetchKind.OK, body=RED, final_url="https://wechat.com/favicon.ico", status=200)
+        if url == "https://cdn.example/touch-180.png":
+            return _ok(GREEN, url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("www.wechat.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    image = Image.open(io.BytesIO(result.png))
+    assert image.getpixel((64, 64))[:3] == (0, 255, 0)
+
+
 def test_favicon_that_lands_on_the_fallback_host_does_not_hide_its_larger_icon():
     """pinterest.com/favicon.ico redirects to www, whose page names a larger icon."""
     page = FetchResult(

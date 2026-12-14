@@ -64,7 +64,7 @@ def test_homepage_still_follows_a_same_host_redirect_after_the_one_hop():
     )
     assert result.kind == FetchKind.OK
     assert result.body == b"<html></html>"
-    assert result.redirect_host == "www.example.com"
+    assert result.redirect_host == ""
     assert result.first_redirect == "https://www.example.com/home"
     assert calls == [
         ("example.com", "/"),
