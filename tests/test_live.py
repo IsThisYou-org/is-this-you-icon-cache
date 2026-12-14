@@ -73,3 +73,26 @@ def test_wechat_com_icon_source_is_larger_than_16px():
     assert areas, "wechat.com did not yield a real icon image"
     url, area = max(areas, key=lambda item: item[1])
     assert area > 16 * 16, f"wechat.com icon source {url} is {area} pixels, not larger than 16x16"
+
+
+def _has_strong_red(png: bytes) -> bool:
+    image = Image.open(io.BytesIO(png))
+    image.load()
+    if image.mode != "RGBA":
+        image = image.convert("RGBA")
+    for _count, pixel in image.getcolors(image.size[0] * image.size[1]) or []:
+        red, green, blue, alpha = pixel
+        if alpha > 128 and red >= 180 and red > green + 80 and red > blue + 80:
+            return True
+    return False
+
+
+def test_youtube_com_icon_is_not_the_monochrome_mark():
+    try:
+        result = lookup_icon("youtube.com")
+    except (OSError, TimeoutError):
+        pytest.skip("youtube.com lookup failed on the network")
+    if result.kind == ResultKind.TEMPORARY:
+        pytest.skip("youtube.com lookup failed on the network")
+    assert result.kind == ResultKind.ICON, "youtube.com lookup did not return an icon"
+    assert _has_strong_red(result.png), "youtube.com icon has no strong red pixels"
