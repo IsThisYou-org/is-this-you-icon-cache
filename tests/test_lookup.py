@@ -1,11 +1,12 @@
 """Lookup order: a URI target wins, otherwise the largest site icon, else miss or temporary."""
 
 import io
+import json
 
 from dnsuri import ApiKind
 from fetch import FetchKind, FetchResult
 from lookup import ResultKind, lookup_icon
-from page import icon_links
+from page import icon_links, page_refs
 from PIL import Image
 
 
@@ -114,7 +115,8 @@ def test_largest_site_icon_wins():
     assert result.kind == ResultKind.ICON
     image = Image.open(io.BytesIO(result.png))
     box = image.getchannel("A").getbbox()
-    assert (box[2] - box[0], box[3] - box[1]) == (64, 64)
+    assert (box[2] - box[0], box[3] - box[1]) == (128, 128)
+    assert image.getpixel((64, 64))[:3] == (0, 255, 0)
 
 
 def test_blocked_page_is_not_parsed():
@@ -174,3 +176,282 @@ def test_definite_miss_when_nothing_exists():
 
     result = lookup_icon("example.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
     assert result.kind == ResultKind.MISS
+
+
+def test_itemprop_image_and_manifest_join_link_icons():
+    html = """
+    <base href="https://cdn.example/app/">
+    <link rel="manifest" href="app.webmanifest">
+    <meta itemprop="name image" content="logo.png">
+    <meta itemprop="image" content="logo.svg">
+    <meta itemprop="image" content="http://cdn.example/plain.png">
+    """
+    refs = page_refs(html.encode(), "https://example.com/")
+    assert refs.images == ["https://cdn.example/app/logo.png"]
+    assert refs.manifests == ["https://cdn.example/app/app.webmanifest"]
+
+
+def test_meta_image_can_beat_a_smaller_link_icon():
+    page = b'<link rel="icon" href="/small.png"><meta itemprop="image" content="/brand.png">'
+
+    def fetch(url):
+        if url == "https://example.com/":
+            return _ok(page, url)
+        if url.endswith("/small.png"):
+            return _ok(RED, url)
+        if url.endswith("/brand.png"):
+            return _ok(GREEN, url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("example.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    image = Image.open(io.BytesIO(result.png))
+    assert image.getpixel((64, 64))[:3] == (0, 255, 0)
+
+
+def test_manifest_icons_are_fetched_with_the_same_fetch_and_largest_wins():
+    page = b'<link rel="manifest" href="/manifest.webmanifest">'
+    manifest = json.dumps({
+        "icons": [
+            {
+                "src": "small.png",
+                "sizes": "16x16",
+                "type": "image/png"
+            },
+            {
+                "src": "large.png",
+                "sizes": "64x64",
+                "type": "image/png"
+            },
+            {
+                "src": "mark.svg",
+                "sizes": "any",
+                "type": "image/svg+xml"
+            },
+        ]
+    }).encode()
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if url == "https://example.com/":
+            return _ok(page, url)
+        if url.endswith("/manifest.webmanifest"):
+            return _ok(manifest, "https://cdn.example/manifest.webmanifest")
+        if url == "https://cdn.example/large.png":
+            return _ok(GREEN, url)
+        if url == "https://cdn.example/small.png":
+            return _ok(RED, url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("example.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    assert "https://cdn.example/mark.svg" not in calls
+    assert "https://cdn.example/large.png" in calls
+    image = Image.open(io.BytesIO(result.png))
+    assert image.getpixel((64, 64))[:3] == (0, 255, 0)
+
+
+def test_blocked_manifest_is_not_parsed():
+    page = b'<link rel="manifest" href="https://example.com/manifest.webmanifest">'
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if url == "https://example.com/":
+            return _ok(page, url)
+        if url.endswith("manifest.webmanifest"):
+            body = b'{"icons":[{"src":"https://cdn.example/hidden.png","sizes":"128x128"}]}'
+            return FetchResult(FetchKind.BLOCKED, body=body, final_url=url, status=403)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("example.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    assert result.kind == ResultKind.MISS
+    assert "https://cdn.example/hidden.png" not in calls
+
+
+def test_meta_image_is_kept_when_link_icons_fill_the_cap():
+    links = "".join(f'<link rel="icon" href="/l{i}.png">' for i in range(8))
+    page = (links + '<meta itemprop="image" content="/brand.png">').encode()
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if url == "https://example.com/":
+            return _ok(page, url)
+        if url.endswith("/brand.png"):
+            return _ok(GREEN, url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("example.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    assert "https://example.com/brand.png" in calls
+    image = Image.open(io.BytesIO(result.png))
+    assert image.getpixel((64, 64))[:3] == (0, 255, 0)
+
+
+def test_small_original_icon_is_kept_instead_of_a_larger_redirect_host_icon():
+    """drive.google.com keeps its own favicon; the accounts.google.com login icon does not replace it."""
+    page = FetchResult(
+        FetchKind.OK,
+        body=b'<link rel="icon" href="/huge.png"><meta itemprop="image" content="/bigger.png">',
+        final_url="https://accounts.google.com/ServiceLogin",
+        status=200,
+        first_redirect="https://accounts.google.com/ServiceLogin",
+        redirect_host="accounts.google.com",
+    )
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if url == "https://drive.google.com/":
+            return page
+        if url == "https://drive.google.com/favicon.ico":
+            return _ok(RED, url)
+        if "accounts.google.com" in url:
+            return _ok(GREEN, url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("drive.google.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    image = Image.open(io.BytesIO(result.png))
+    assert image.getpixel((64, 64))[:3] == (255, 0, 0)
+    assert "https://drive.google.com/favicon.ico" in calls
+    assert "https://accounts.google.com/huge.png" not in calls
+    assert "https://accounts.google.com/favicon.ico" not in calls
+
+
+def test_redirect_host_is_used_only_when_the_original_host_has_no_icon():
+    """gmail.com has no icon of its own, so the mail.google.com favicon is the fallback."""
+    page = FetchResult(
+        FetchKind.ABSENT,
+        final_url="https://mail.google.com/mail/u/0/",
+        status=301,
+        first_redirect="https://mail.google.com/mail/u/0/",
+        redirect_host="mail.google.com",
+    )
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if url == "https://gmail.com/":
+            return page
+        if url == "https://mail.google.com/favicon.ico":
+            return _ok(GREEN, url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("gmail.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    assert result.kind == ResultKind.ICON
+    image = Image.open(io.BytesIO(result.png))
+    assert image.getpixel((64, 64))[:3] == (0, 255, 0)
+    assert calls.index("https://gmail.com/favicon.ico") < calls.index("https://mail.google.com/favicon.ico")
+    assert "https://accounts.google.com/favicon.ico" not in calls
+
+
+def test_fallback_host_uses_its_largest_icon_when_the_original_has_none():
+    page = FetchResult(
+        FetchKind.OK,
+        body=b'<link rel="icon" href="/from-page.png">',
+        final_url="https://mail.google.com/mail/u/0/",
+        status=200,
+        first_redirect="https://mail.google.com/mail/u/0/",
+        redirect_host="mail.google.com",
+    )
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if url == "https://gmail.com/":
+            return page
+        if url == "https://mail.google.com/from-page.png":
+            return _ok(RED, url)
+        if url == "https://mail.google.com/favicon.ico":
+            return _ok(GREEN, url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("gmail.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    image = Image.open(io.BytesIO(result.png))
+    assert image.getpixel((64, 64))[:3] == (0, 255, 0)
+    assert "https://gmail.com/favicon.ico" in calls
+    assert "https://gmail.com/apple-touch-icon.png" in calls
+    assert "https://mail.google.com/favicon.ico" in calls
+    assert "https://mail.google.com/apple-touch-icon.png" in calls
+
+
+def test_second_cross_host_is_not_searched():
+    page = FetchResult(
+        FetchKind.OK,
+        body=b'<link rel="icon" href="https://accounts.google.com/stolen.png">',
+        final_url="https://accounts.google.com/signin",
+        status=200,
+        first_redirect="https://mail.google.com/mail/u/0/",
+        redirect_host="mail.google.com",
+    )
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if url == "https://gmail.com/":
+            return page
+        if url == "https://mail.google.com/favicon.ico":
+            return _ok(GREEN, url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("gmail.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    assert result.kind == ResultKind.ICON
+    assert "https://accounts.google.com/stolen.png" not in calls
+    assert "https://accounts.google.com/favicon.ico" not in calls
+    assert calls.count("https://gmail.com/") == 1
+
+
+def test_cross_host_favicon_is_tried_when_the_homepage_has_no_page():
+    page = FetchResult(
+        FetchKind.ABSENT,
+        final_url="https://mail.google.com/mail/u/0/",
+        status=302,
+        first_redirect="https://mail.google.com/mail/u/0/",
+        redirect_host="mail.google.com",
+    )
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if url == "https://gmail.com/":
+            return page
+        if url == "https://mail.google.com/favicon.ico":
+            return _ok(GREEN, url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("gmail.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    assert result.kind == ResultKind.ICON
+    assert "https://mail.google.com/favicon.ico" in calls
+    assert "https://accounts.google.com/favicon.ico" not in calls
+
+
+def test_manifest_declared_size_decides_which_icons_are_fetched():
+    icons = [{"src": f"/{index}.png", "sizes": f"{index}x{index}", "type": "image/png"} for index in range(1, 10)]
+    page = b'<link rel="manifest" href="/m.json">'
+    body = json.dumps({"icons": icons}).encode()
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if url == "https://example.com/":
+            return _ok(page, url)
+        if url.endswith("/m.json"):
+            return _ok(body, url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    lookup_icon("example.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    assert "https://example.com/9.png" in calls
+    assert "https://example.com/2.png" in calls
+    assert "https://example.com/1.png" not in calls, "sizes dropped the smallest manifest icon"
+
+
+def test_homepage_fetch_allows_one_cross_host_and_icon_fetches_do_not():
+    seen = []
+
+    def fetch(url, cross_host="follow"):
+        seen.append((url, cross_host))
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    lookup_icon("example.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    assert seen[0] == ("https://example.com/", "once")
+    assert all(mode == "follow" for url, mode in seen[1:])
+    assert "https://example.com/favicon.ico" in [url for url, _mode in seen]

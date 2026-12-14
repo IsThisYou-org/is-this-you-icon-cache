@@ -1,7 +1,8 @@
 """Convert a downloaded icon into a 128x128 PNG.
 
-The source is kept at its own size when it is smaller than 128 pixels on a side.
-Larger sources are scaled down to fit. The canvas is always 128x128, with transparent padding.
+The source is scaled to fill the canvas on its longer side, keeping the aspect ratio.
+Larger sources are scaled down and smaller ones are scaled up, with LANCZOS.
+The canvas is always 128x128. Any leftover margin is transparent.
 SVG is skipped. An ICO contributes its largest frame.
 """
 
@@ -57,7 +58,7 @@ def to_png128(data: bytes) -> IconImage | None:
     if width < 1 or height < 1:
         return None
     area = width * height
-    scale = min(CANVAS / width, CANVAS / height, 1.0)
+    scale = min(CANVAS / width, CANVAS / height)
     new_width = max(1, round(width * scale))
     new_height = max(1, round(height * scale))
     if (new_width, new_height) != (width, height):

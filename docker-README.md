@@ -6,7 +6,7 @@ Public name: `https://icons.isthisyou.org/<domain>`. TLS ends at the shedder in 
 
 Used by the Is this you phone app, Internet Profile pages, Internet Profile Search and the browser extension.
 
-An icon is cached under `/opt/data/icons` for 30 days. A miss is an empty file under `/opt/data/miss` for 1 day. nginx serves both from disk. The application runs only on a miss.
+An icon is cached under `/opt/data/icons` for 30 days. A miss is an empty file under `/opt/data/miss` for 1 day. nginx serves a hit from disk. A miss stays 404, and the body is a built-in 128×128 PNG. The application runs only when neither file is present.
 
 The name must already be lowercase punycode, a valid LDH name, with no trailing dot.
 

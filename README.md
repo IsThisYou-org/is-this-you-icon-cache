@@ -17,7 +17,7 @@ The path is one DNS name. The caller has already normalised it: lowercase, punyc
 | Status | Body | `Cache-Control` |
 | --- | --- | --- |
 | 200 | 128×128 `image/png` | `max-age=86400` |
-| 404 | no icon | `max-age=3600` |
+| 404 | generic 128×128 `image/png` | `max-age=3600` |
 | 503 | temporary failure | `no-store` (not stored here either) |
 | 400 | bad name | `no-store` |
 | 403 | Referer not allowed | |
@@ -52,13 +52,17 @@ Stop at the first icon.
 
    HTTPS targets are tried lowest priority first, then highest weight. The site is not scraped when a URI target was present. `http` targets are ignored. If every HTTPS target is a definite miss or a block, the result is 404.
 
-2. **The site itself**, when there is no HTTPS URI target. Fetch `https://<domain>/` and read `<link rel="icon">`, `shortcut icon` and `apple-touch-icon`. Then try `https://<domain>/apple-touch-icon.png` and `https://<domain>/favicon.ico`. Keep the largest image Pillow can open.
+2. **The site itself**, when there is no HTTPS URI target. Fetch `https://<domain>/` and read `<link rel="icon">`, `shortcut icon`, `apple-touch-icon`, `<meta itemprop="image">`, and `<link rel="manifest">`. A manifest contributes each `src` in its `icons` array. `sizes` decides which of those icons are fetched when there are more than will be requested; it is not treated as the real image size. Relative URLs in the page are resolved against the page. Relative icon URLs in the manifest are resolved against the manifest. Then try `https://<domain>/apple-touch-icon.png` and `https://<domain>/favicon.ico`.
+
+   If that homepage's first response is a redirect (301, 302, 303, 307 or 308) to a different host, that host is a fallback. Its page, when the fetch lands on a page there, its manifest, and its `/apple-touch-icon.png` and `/favicon.ico` are tried only when the requested host produced no icon. An icon from the requested host is kept even when it is smaller than one on the other host. This is one hop. The homepage fetch does not follow a second redirect to yet another host, and it does not repeat the search from the second host. The icon is stored under the name that was asked for.
+
+   Within one host, keep the largest image Pillow can open.
 
 There is no Google or DuckDuckGo favicon fetch.
 
-Fetches are HTTPS only, with a 5 second budget, at most 3 redirects, and at most 1 MB. Before each connection, including after a redirect, the resolved addresses are checked. A private, loopback, link-local or other non-public address is refused. The connection goes to an address that passed that check.
+Fetches are HTTPS only, with a 5 second budget, at most 3 redirects, and at most 1 MB. The manifest fetch and the extra host use those same limits. Before each connection, including after a redirect, the resolved addresses are checked. A private, loopback, link-local or other non-public address is refused. The connection goes to an address that passed that check. An icon URL itself may still follow redirects, up to 3, including more than one change of host. Only the homepage search is limited to one cross-host hop.
 
-SVG is skipped. An ICO contributes its largest frame. The output is always 128×128: smaller icons stay their own size, larger ones are scaled down to fit, and the rest of the canvas is transparent.
+SVG is skipped. An ICO contributes its largest frame. The output is always 128×128. The chosen icon is scaled to fill the canvas, keeping its aspect ratio, with LANCZOS: larger than the canvas is scaled down, smaller is scaled up. Any leftover margin is transparent.
 
 A `cf-mitigated: challenge` header, or an HTTP 403, 429 or 503 from the origin, is a block. That body is not parsed. A block is cached as a miss (404). Timeouts and other network errors are 503 and are not cached. 404 is returned only when every step was a definite miss or a block.
 
@@ -73,7 +77,7 @@ The public API at `https://api.isthisyou.org/` currently answers the same query 
 | `/opt/data/icons/<domain>.png` | the PNG | 30 days |
 | `/opt/data/miss/<domain>` | empty miss marker | 1 day |
 
-nginx serves the PNG with `try_files`. A miss marker becomes the 404, so the application is not called again. A daily cron deletes expired files:
+nginx serves a stored PNG with `try_files`. A miss marker becomes a 404, so the application is not called again. The 404 body is not the empty marker. nginx `error_page 404` serves a built-in 128×128 PNG (a neutral globe drawn for this service) with `Content-Type: image/png`. That applies both when the marker is already on disk and when the application returns 404. `Cache-Control` stays `max-age=3600`. 400 and 503 are unchanged and are not images. A daily cron deletes expired files:
 
 ```
 find /opt/data/icons -type f -mtime +30 -delete
