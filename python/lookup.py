@@ -1,8 +1,10 @@
 """Find one icon for a domain.
 
 A URI record at `_icon.<domain>` wins: its HTTPS targets are tried in priority order and the
-site is not scraped. Otherwise the homepage is read for icon links, `<meta itemprop="image">`,
-and a web app manifest. `/apple-touch-icon.png` and `/favicon.ico` are tried as well.
+site is not scraped. Otherwise the homepage is read until `</head>` for icon links,
+`<meta itemprop="image">`, and a web app manifest. `/apple-touch-icon.png` and
+`/favicon.ico` are tried as well. A homepage that reaches the download cap is still parsed
+from the bytes that arrived.
 
 When the homepage's first response redirects to a different host, that host is a fallback:
 it is searched only when the requested host produced no icon. A small icon from the requested
@@ -11,13 +13,12 @@ the search on a further host. Within one host, the largest image Pillow accepts 
 A timeout with no image is temporary. A definite miss from every step is a miss.
 """
 
-import inspect
 import os
 from dataclasses import dataclass
 from enum import Enum
 
 from dnsuri import ApiKind, query_icon_uri
-from fetch import FetchKind, FetchResult, fetch_http, fetch_site, hostname_of
+from fetch import FetchKind, FetchResult, callable_accepts, fetch_http, fetch_site, hostname_of
 from images import to_png128
 from manifest import manifest_icons
 from page import page_refs
@@ -41,20 +42,15 @@ class LookupResult:
     png: bytes = b""
 
 
-def _accepts_cross_host(fetch) -> bool:
+def _call(fetch, url, *, cross_host=None, head_only=False):
     try:
-        params = inspect.signature(fetch).parameters
-    except (TypeError, ValueError):
-        return False
-    if "cross_host" in params:
-        return True
-    return any(item.kind == inspect.Parameter.VAR_KEYWORD for item in params.values())
-
-
-def _call(fetch, url, *, cross_host=None):
-    try:
-        if cross_host is not None and _accepts_cross_host(fetch):
-            return fetch(url, cross_host=cross_host)
+        kwargs = {}
+        if cross_host is not None and callable_accepts(fetch, "cross_host"):
+            kwargs["cross_host"] = cross_host
+        if head_only and callable_accepts(fetch, "head_only"):
+            kwargs["head_only"] = True
+        if kwargs:
+            return fetch(url, **kwargs)
         return fetch(url)
     except (OSError, UnicodeError, ValueError, TypeError):
         return FetchResult(FetchKind.TEMPORARY, final_url=url)
@@ -125,9 +121,9 @@ def _discovered(fetch, refs, saw_temporary: bool) -> tuple[list[str], bool]:
     return discovered, saw_temporary
 
 
-def _choose(fetch, urls: list[str], saw_temporary: bool) -> tuple[bytes, bool]:
-    best_area = -1
-    best = b""
+def _images(fetch, urls: list[str], saw_temporary: bool) -> tuple[list[tuple[bytes, int, str]], bool]:
+    """Real icons from `urls`, as `(png, source area, final host)`."""
+    found: list[tuple[bytes, int, str]] = []
     for url in urls:
         got = _call(fetch, url)
         if got.kind == FetchKind.TEMPORARY:
@@ -136,11 +132,21 @@ def _choose(fetch, urls: list[str], saw_temporary: bool) -> tuple[bytes, bool]:
         if got.kind != FetchKind.OK:
             continue
         icon = to_png128(got.body)
-        if icon is None or icon.area <= best_area:
+        if icon is None:
             continue
-        best_area = icon.area
-        best = icon.png
-    return best, saw_temporary
+        found.append((icon.png, icon.area, hostname_of(got.final_url or url)))
+    return found, saw_temporary
+
+
+def _largest(images: list[tuple[bytes, int, str]]) -> bytes:
+    best_area = -1
+    best = b""
+    for png, area, _host in images:
+        if area <= best_area:
+            continue
+        best_area = area
+        best = png
+    return best
 
 
 def _page_icons(fetch, page, host: str, saw_temporary: bool) -> tuple[list[str], bool]:
@@ -165,17 +171,22 @@ def _fallback_host(name: str, page) -> str:
 
 def _from_site(name: str, fetch, saw_temporary: bool) -> LookupResult:
     page_url = "https://" + name + "/"
-    page = _call(fetch, page_url, cross_host="once")
+    page = _call(fetch, page_url, cross_host="once", head_only=True)
     if page.kind == FetchKind.TEMPORARY:
         saw_temporary = True
-    discovered, saw_temporary = _page_icons(fetch, page, name.lower(), saw_temporary)
-    best, saw_temporary = _choose(fetch, _candidates([name], discovered), saw_temporary)
-    if best:
-        return LookupResult(ResultKind.ICON, best)
     fallback = _fallback_host(name, page)
+    discovered, saw_temporary = _page_icons(fetch, page, name.lower(), saw_temporary)
+    images, saw_temporary = _images(fetch, _candidates([name], discovered), saw_temporary)
+    # A URL on the requested host that only redirects onto the fallback host is that
+    # host's icon. It must not hide a larger icon declared by the fallback page.
+    own = [item for item in images if not fallback or item[2] != fallback]
+    if own:
+        return LookupResult(ResultKind.ICON, _largest(own))
     if fallback:
         discovered, saw_temporary = _page_icons(fetch, page, fallback, saw_temporary)
-        best, saw_temporary = _choose(fetch, _candidates([fallback], discovered), saw_temporary)
+        extra, saw_temporary = _images(fetch, _candidates([fallback], discovered), saw_temporary)
+        borrowed = [item for item in images if item[2] == fallback]
+        best = _largest(borrowed + extra)
         if best:
             return LookupResult(ResultKind.ICON, best)
     if saw_temporary:

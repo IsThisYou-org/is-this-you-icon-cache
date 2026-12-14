@@ -317,6 +317,62 @@ def test_small_original_icon_is_kept_instead_of_a_larger_redirect_host_icon():
     assert "https://accounts.google.com/favicon.ico" not in calls
 
 
+def test_favicon_that_lands_on_the_fallback_host_does_not_hide_its_larger_icon():
+    """pinterest.com/favicon.ico redirects to www, whose page names a larger icon."""
+    page = FetchResult(
+        FetchKind.OK,
+        body=b'<head><link rel="apple-touch-icon" href="https://s.example/logo.png"></head>',
+        final_url="https://www.example.com/",
+        status=200,
+        first_redirect="https://www.example.com/",
+        redirect_host="www.example.com",
+    )
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if url == "https://example.com/":
+            return page
+        if url == "https://example.com/favicon.ico":
+            return FetchResult(FetchKind.OK, body=RED, final_url="https://www.example.com/favicon.ico", status=200)
+        if url == "https://s.example/logo.png":
+            return _ok(GREEN, url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("example.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    image = Image.open(io.BytesIO(result.png))
+    assert image.getpixel((64, 64))[:3] == (0, 255, 0)
+    assert "https://s.example/logo.png" in calls
+
+
+def test_cdn_icon_on_the_original_host_is_not_replaced_by_the_fallback_page():
+    """drive.google.com's favicon is on a CDN, not on the login host, so the login icon is ignored."""
+    page = FetchResult(
+        FetchKind.OK,
+        body=b'<link rel="icon" href="https://accounts.example/huge.png">',
+        final_url="https://accounts.example/ServiceLogin",
+        status=200,
+        first_redirect="https://accounts.example/ServiceLogin",
+        redirect_host="accounts.example",
+    )
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if url == "https://drive.example/":
+            return page
+        if url == "https://drive.example/favicon.ico":
+            return FetchResult(FetchKind.OK, body=RED, final_url="https://cdn.example/drive.ico", status=200)
+        if "accounts.example" in url:
+            return _ok(GREEN, url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("drive.example", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    image = Image.open(io.BytesIO(result.png))
+    assert image.getpixel((64, 64))[:3] == (255, 0, 0)
+    assert "https://accounts.example/huge.png" not in calls
+
+
 def test_redirect_host_is_used_only_when_the_original_host_has_no_icon():
     """gmail.com has no icon of its own, so the mail.google.com favicon is the fallback."""
     page = FetchResult(
