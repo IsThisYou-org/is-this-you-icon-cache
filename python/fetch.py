@@ -3,6 +3,10 @@
 Every connection goes to an address that was checked first. A redirect is resolved and checked
 again. Names that are not HTTPS, or that resolve to a non-public address, are a definite miss
 for that URL. Timeouts and connection failures are temporary.
+
+Icon fetches follow every redirect up to that limit. A homepage fetch (`cross_host="once"`)
+follows at most one redirect whose host differs from the URL it is leaving, so a second
+cross-host redirect is not followed.
 """
 
 import http.client
@@ -44,6 +48,10 @@ class FetchResult:
     final_url: str = ""
     status: int = 0
     headers: tuple[tuple[str, str], ...] = ()
+    # Homepage fetches only. `first_redirect` is the first response's HTTPS Location.
+    # `redirect_host` is the one different host a `cross_host="once"` fetch followed.
+    first_redirect: str = ""
+    redirect_host: str = ""
 
 
 def _ip_literal(host: str):
@@ -71,6 +79,11 @@ def _split_https(url: str) -> tuple[str, int, str, str] | None:
     normalised = urllib.parse.urlunsplit(("https", netloc, path, parts.query, ""))
     target = path if not parts.query else path + "?" + parts.query
     return host, port, target, normalised
+
+
+def hostname_of(url: str) -> str:
+    """Lowercase hostname of `url`, without a trailing dot or brackets."""
+    return (urllib.parse.urlsplit(url).hostname or "").rstrip(".").lower()
 
 
 def _header(headers, name: str) -> str:
@@ -174,56 +187,78 @@ def _connect(host, port, target, ips, transport, deadline):
     return None
 
 
-def _exchange(url: str, resolver, transport, raw: bool) -> FetchResult:
+def _exchange(url: str, resolver, transport, raw: bool, cross_host: str) -> FetchResult:
     deadline = time.monotonic() + TIMEOUT_SECONDS
     current = url
     redirects = 0
+    first_redirect = ""
+    redirect_host = ""
+
+    def finish(kind, **kwargs) -> FetchResult:
+        kwargs.setdefault("final_url", current)
+        kwargs.setdefault("first_redirect", first_redirect)
+        kwargs.setdefault("redirect_host", redirect_host)
+        return FetchResult(kind, **kwargs)
+
     while True:
         if deadline - time.monotonic() <= 0:
-            return FetchResult(FetchKind.TEMPORARY, final_url=current)
+            return finish(FetchKind.TEMPORARY)
         split = _split_https(current)
         if split is None:
-            return FetchResult(FetchKind.ABSENT, final_url=current)
+            return finish(FetchKind.ABSENT)
         host, port, target, normalised = split
         current = normalised
         found = _addresses(host, resolver, deadline)
         if found is None:
-            return FetchResult(FetchKind.TEMPORARY, final_url=current)
+            return finish(FetchKind.TEMPORARY)
         if len(found) == 0:
-            return FetchResult(FetchKind.ABSENT, final_url=current)
+            return finish(FetchKind.ABSENT)
         outcome = _connect(host, port, target, found, transport, deadline)
         if outcome is None:
-            return FetchResult(FetchKind.TEMPORARY, final_url=current)
+            return finish(FetchKind.TEMPORARY)
         status, headers, body = outcome
         if not raw and classify_response(status, headers) == "blocked":
-            return FetchResult(FetchKind.BLOCKED, final_url=current, status=status)
+            return finish(FetchKind.BLOCKED, status=status)
         if status in _REDIRECTS:
             if redirects >= MAX_REDIRECTS:
-                return FetchResult(FetchKind.ABSENT, final_url=current, status=status)
+                return finish(FetchKind.ABSENT, status=status)
             nxt = _next_url(current, _header(headers, "location"))
             if nxt is None:
-                return FetchResult(FetchKind.ABSENT, final_url=current, status=status)
+                return finish(FetchKind.ABSENT, status=status)
+            if cross_host == "once" and redirects == 0:
+                first_redirect = nxt
+            different = hostname_of(nxt) != hostname_of(current)
+            if different and cross_host == "once":
+                if redirect_host:
+                    return finish(FetchKind.ABSENT, status=status)
+                redirect_host = hostname_of(nxt)
             redirects += 1
             current = nxt
             continue
         if len(body) > MAX_BYTES:
             kind = FetchKind.TEMPORARY if raw else FetchKind.ABSENT
-            return FetchResult(kind, final_url=current, status=status)
+            return finish(kind, status=status)
         if raw:
-            return FetchResult(FetchKind.HTTP, body=body, final_url=current, status=status, headers=headers)
+            return finish(FetchKind.HTTP, body=body, final_url=current, status=status, headers=headers)
         label = classify_response(status, headers)
         if label == "ok":
-            return FetchResult(FetchKind.OK, body=body, final_url=current, status=status, headers=headers)
+            return finish(FetchKind.OK, body=body, final_url=current, status=status, headers=headers)
         if label == "temporary":
-            return FetchResult(FetchKind.TEMPORARY, final_url=current, status=status)
-        return FetchResult(FetchKind.ABSENT, final_url=current, status=status)
+            return finish(FetchKind.TEMPORARY, status=status)
+        return finish(FetchKind.ABSENT, status=status)
 
 
-def fetch_site(url: str, resolver=None, transport=None) -> FetchResult:
-    """Fetch one site or icon URL. Blocks are returned with an empty body."""
-    return _exchange(url, resolver or _resolve, transport or _default_transport, raw=False)
+def fetch_site(url: str, resolver=None, transport=None, *, cross_host: str = "follow") -> FetchResult:
+    """Fetch one site or icon URL. Blocks are returned with an empty body.
+
+    `cross_host` is `follow` (every redirect up to the limit) or `once` (at most one
+    redirect to a different host). Any other value is rejected.
+    """
+    if cross_host not in ("follow", "once"):
+        raise ValueError("cross_host must be follow or once")
+    return _exchange(url, resolver or _resolve, transport or _default_transport, raw=False, cross_host=cross_host)
 
 
 def fetch_http(url: str, resolver=None, transport=None) -> FetchResult:
     """Fetch the JSON DNS API. The caller interprets the HTTP status."""
-    return _exchange(url, resolver or _resolve, transport or _default_transport, raw=True)
+    return _exchange(url, resolver or _resolve, transport or _default_transport, raw=True, cross_host="follow")

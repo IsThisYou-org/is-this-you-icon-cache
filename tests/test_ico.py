@@ -1,4 +1,4 @@
-"""ICO handling keeps the largest frame and does not scale it up."""
+"""ICO handling keeps the largest frame, then scales it to fill the canvas."""
 
 import io
 
@@ -21,7 +21,7 @@ def test_largest_frame_is_used():
     image = Image.open(io.BytesIO(out.png))
     image.load()
     box = image.getchannel("A").getbbox()
-    assert (box[2] - box[0], box[3] - box[1]) == (64, 64)
+    assert (box[2] - box[0], box[3] - box[1]) == (128, 128)
     centre = ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
     assert image.getpixel(centre)[:3] == (0, 255, 0)
-    assert image.getpixel((0, 0))[3] == 0
+    assert image.getpixel((0, 0))[:3] == (0, 255, 0)

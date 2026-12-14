@@ -29,6 +29,9 @@ RUN chmod 755 /usr/local/bin/start_up /usr/local/bin/start_syslog \
 
 COPY python/ /usr/local/python/
 RUN python3 -m compileall -q /usr/local/python
+RUN mkdir -p /usr/local/share/icon-cache \
+	&& PYTHONPATH=/usr/local/python python3 -c 'from defaulticon import write_default_icon; write_default_icon("/usr/local/share/icon-cache/default-icon.png")' \
+	&& chmod 644 /usr/local/share/icon-cache/default-icon.png
 
 COPY build.txt /usr/local/etc/build.txt
 CMD ["/usr/local/bin/start_up"]

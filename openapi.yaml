@@ -38,7 +38,8 @@ paths:
       description: |
         Returns the cached PNG when one is stored. Otherwise looks up a URI record at
         `_icon.{name}` and, when that does not supply an HTTPS icon, the site's own
-        icons. The body of a 200 response is a 128x128 PNG.
+        icons. The body of a 200 response is a 128x128 PNG. A 404 is also a 128x128 PNG,
+        a generic icon, so an `img` element can show it.
       parameters:
         - $ref: "#/components/parameters/name"
         - $ref: "#/components/parameters/referer"
@@ -157,18 +158,22 @@ components:
     NoIcon:
       description: |
         No icon was found, or the origin answered with a block (HTTP 403, 429 or 503,
-        or `cf-mitigated: challenge`). A miss marker is stored and later requests are
-        404 for about a day.
+        or `cf-mitigated: challenge`). The status stays 404. The body is a generic
+        128x128 PNG. A miss marker is stored and later requests are 404 for about a day.
       headers:
         Cache-Control:
           schema:
             type: string
             const: max-age=3600
-      content:
-        text/plain:
+        Content-Type:
           schema:
             type: string
-            const: "no icon\n"
+            const: image/png
+      content:
+        image/png:
+          schema:
+            type: string
+            contentMediaType: image/png
     RateLimited:
       description: More than about 10 requests per second from this client IP, after a burst of 10.
       headers:

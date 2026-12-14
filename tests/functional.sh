@@ -80,12 +80,32 @@ PY
 miss=no-such-icon-cache-858e.invalid
 code=$(curl -sS --max-time 30 -D "$hdr" -o "$body" -w '%{http_code}' "$base/$miss")
 test "$code" = "404" || fail "miss status $code $(cat "$hdr")"
+grep -qi '^content-type: image/png' "$hdr" || fail "miss content-type: $(cat "$hdr")"
 grep -qi '^cache-control: max-age=3600' "$hdr" || fail "miss cache-control: $(cat "$hdr")"
+docker exec "$name" cat /usr/local/share/icon-cache/default-icon.png > "$data/default-icon.png"
+cmp -s "$body" "$data/default-icon.png" || fail "miss body was not the built-in icon"
+python3 - "$body" <<'PY'
+import sys
+from PIL import Image
+image = Image.open(sys.argv[1])
+image.load()
+if image.format != "PNG" or image.size != (128, 128):
+    raise SystemExit(f"miss image is {image.format} {image.size}")
+if image.getpixel((64, 64))[3] == 0:
+    raise SystemExit("miss image centre is transparent")
+PY
 docker exec "$name" test -f "/opt/data/miss/$miss"
 docker exec "$name" test ! -s "/opt/data/miss/$miss"
+docker exec "$name" test ! -e "/opt/data/icons/$miss.png"
+code=$(curl -sS --max-time 10 -D "$hdr" -o "$body" -w '%{http_code}' "$base/$miss")
+test "$code" = "404" || fail "cached miss status $code"
+grep -qi '^content-type: image/png' "$hdr" || fail "cached miss content-type: $(cat "$hdr")"
+cmp -s "$body" "$data/default-icon.png" || fail "cached miss body was not the built-in icon"
 
-code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$base/Example.COM")
+code=$(curl -sS --max-time 10 -D "$hdr" -o "$body" -w '%{http_code}' "$base/Example.COM")
 test "$code" = "400" || fail "uppercase status $code"
+grep -qi '^content-type: text/plain' "$hdr" || fail "bad name content-type: $(cat "$hdr")"
+printf 'bad name\n' | cmp -s - "$body" || fail "bad name body was $(cat "$body")"
 docker exec "$name" test ! -e /opt/data/icons/Example.COM.png
 docker exec "$name" test ! -e /opt/data/miss/Example.COM
 code=$(curl -sS --max-time 10 --path-as-is -o /dev/null -w '%{http_code}' "$base/example.com.")
@@ -149,5 +169,36 @@ code=$(referer_code "https://notexample.org/")
 test "$code" = "403" || fail "example.org lookalike referer status $code"
 code=$(referer_code "https://example.org.evil.com/")
 test "$code" = "403" || fail "example.org suffix referer status $code"
+
+code=$(curl -sS --max-time 90 -D "$hdr" -o "$body" -w '%{http_code}' "$base/google.com")
+test "$code" = "200" || fail "google.com status $code"
+grep -qi '^content-type: image/png' "$hdr" || fail "google.com content-type: $(cat "$hdr")"
+python3 - "$body" <<'PY'
+import sys
+from PIL import Image
+image = Image.open(sys.argv[1])
+image.load()
+box = image.getchannel("A").getbbox()
+if image.format != "PNG" or image.size != (128, 128) or box is None:
+    raise SystemExit(f"google.com image is {image.format} {image.size} bbox {box}")
+width, height = box[2] - box[0], box[3] - box[1]
+if width < 96 or height < 96:
+    raise SystemExit(f"google.com visible area is {width}x{height}, which does not fill the canvas")
+PY
+docker exec "$name" test -s /opt/data/icons/google.com.png
+
+code=$(curl -sS --max-time 90 -D "$hdr" -o "$body" -w '%{http_code}' "$base/gmail.com")
+test "$code" = "200" || fail "gmail.com status $code"
+grep -qi '^content-type: image/png' "$hdr" || fail "gmail.com content-type: $(cat "$hdr")"
+python3 - "$body" <<'PY'
+import sys
+from PIL import Image
+image = Image.open(sys.argv[1])
+image.load()
+if image.format != "PNG" or image.size != (128, 128):
+    raise SystemExit(f"gmail.com image is {image.format} {image.size}")
+PY
+docker exec "$name" test -s /opt/data/icons/gmail.com.png
+docker exec "$name" test ! -e /opt/data/icons/mail.google.com.png
 
 echo "functional tests passed"

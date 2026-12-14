@@ -1,4 +1,4 @@
-"""Image conversion to a padded 128x128 PNG."""
+"""Image conversion to a 128x128 PNG that fills the canvas."""
 
 import io
 
@@ -19,17 +19,27 @@ def _open(data):
     return image
 
 
-def test_small_icon_is_not_enlarged():
+def test_small_icon_is_scaled_up_to_fill():
     out = to_png128(_png(16, 16, (255, 0, 0, 255)))
     assert out is not None
     image = _open(out.png)
     assert image.format == "PNG"
     assert image.size == (CANVAS, CANVAS)
-    assert image.getpixel((0, 0))[3] == 0
+    assert out.area == 16 * 16
     box = image.getchannel("A").getbbox()
-    assert box[2] - box[0] == 16
-    assert box[3] - box[1] == 16
-    assert image.getpixel((box[0], box[1]))[:3] == (255, 0, 0)
+    assert (box[2] - box[0], box[3] - box[1]) == (CANVAS, CANVAS)
+    assert image.getpixel((0, 0))[:3] == (255, 0, 0)
+    assert image.getpixel((CANVAS // 2, CANVAS // 2))[:3] == (255, 0, 0)
+
+
+def test_narrow_icon_keeps_its_aspect_ratio():
+    out = to_png128(_png(32, 16, (0, 0, 255, 255)))
+    image = _open(out.png)
+    box = image.getchannel("A").getbbox()
+    assert (box[2] - box[0], box[3] - box[1]) == (CANVAS, CANVAS // 2)
+    assert box[1] == (CANVAS - CANVAS // 2) // 2
+    assert image.getpixel((0, 0))[3] == 0
+    assert image.getpixel((CANVAS // 2, CANVAS // 2))[:3] == (0, 0, 255)
 
 
 def test_wide_icon_is_scaled_down_and_centred():
@@ -64,5 +74,5 @@ def test_jpeg_is_accepted():
     opened = _open(out.png)
     assert opened.size == (CANVAS, CANVAS)
     box = opened.getchannel("A").getbbox()
-    assert box[2] - box[0] == 20
-    assert box[3] - box[1] == 40
+    assert box[2] - box[0] == 64
+    assert box[3] - box[1] == CANVAS
