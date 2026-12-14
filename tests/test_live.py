@@ -3,6 +3,8 @@
 import io
 
 import pytest
+from fetch import FetchKind, fetch_site
+from images import to_png128
 from lookup import ResultKind, lookup_icon
 from PIL import Image
 
@@ -30,3 +32,21 @@ def test_gmail_com_lookup_returns_an_icon():
     result = lookup_icon("gmail.com")
     assert result.kind == ResultKind.ICON, "gmail.com lookup did not return an icon"
     _visible(result.png)
+
+
+def test_pinterest_com_icon_source_is_larger_than_16px():
+    areas = []
+
+    def fetch(url, cross_host="follow", head_only=False):
+        got = fetch_site(url, cross_host=cross_host, head_only=head_only)
+        if got.kind == FetchKind.OK:
+            icon = to_png128(got.body)
+            if icon is not None:
+                areas.append((url, icon.area))
+        return got
+
+    result = lookup_icon("pinterest.com", fetch=fetch)
+    assert result.kind == ResultKind.ICON, "pinterest.com lookup did not return an icon"
+    assert areas, "pinterest.com did not yield a real icon image"
+    url, area = max(areas, key=lambda item: item[1])
+    assert area > 16 * 16, f"pinterest.com icon source {url} is {area} pixels, not larger than 16x16"
