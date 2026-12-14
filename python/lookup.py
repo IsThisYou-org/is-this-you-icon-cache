@@ -4,10 +4,11 @@ A URI record at `_icon.<domain>` wins: its HTTPS targets are tried in priority o
 site is not scraped. Otherwise the homepage is read for icon links, `<meta itemprop="image">`,
 and a web app manifest. `/apple-touch-icon.png` and `/favicon.ico` are tried as well.
 
-When the homepage's first response redirects to a different host, that host is searched the
-same way. The homepage fetch follows at most one cross-host redirect and does not repeat the
-search on a further host. The largest image Pillow accepts is kept. A timeout with no image
-is temporary. A definite miss from every step is a miss.
+When the homepage's first response redirects to a different host, that host is a fallback:
+it is searched only when the requested host produced no icon. A small icon from the requested
+host is kept. The homepage fetch follows at most one cross-host redirect and does not repeat
+the search on a further host. Within one host, the largest image Pillow accepts is kept.
+A timeout with no image is temporary. A definite miss from every step is a miss.
 """
 
 import inspect
@@ -124,24 +125,10 @@ def _discovered(fetch, refs, saw_temporary: bool) -> tuple[list[str], bool]:
     return discovered, saw_temporary
 
 
-def _from_site(name: str, fetch, saw_temporary: bool) -> LookupResult:
-    page_url = "https://" + name + "/"
-    page = _call(fetch, page_url, cross_host="once")
-    if page.kind == FetchKind.TEMPORARY:
-        saw_temporary = True
-    first_host = hostname_of(page.first_redirect) if page.first_redirect else ""
-    extra = first_host if first_host and first_host != name.lower() else ""
-    final = page.final_url or page_url
-    final_host = hostname_of(final)
-    discovered: list[str] = []
-    on_requested = final_host == name.lower()
-    on_hop = bool(page.redirect_host) and final_host == page.redirect_host
-    if page.kind == FetchKind.OK and (on_requested or on_hop):
-        discovered, saw_temporary = _discovered(fetch, page_refs(page.body, final), saw_temporary)
-    hosts = [name, extra] if extra else [name]
+def _choose(fetch, urls: list[str], saw_temporary: bool) -> tuple[bytes, bool]:
     best_area = -1
     best = b""
-    for url in _candidates(hosts, discovered):
+    for url in urls:
         got = _call(fetch, url)
         if got.kind == FetchKind.TEMPORARY:
             saw_temporary = True
@@ -153,8 +140,44 @@ def _from_site(name: str, fetch, saw_temporary: bool) -> LookupResult:
             continue
         best_area = icon.area
         best = icon.png
+    return best, saw_temporary
+
+
+def _page_icons(fetch, page, host: str, saw_temporary: bool) -> tuple[list[str], bool]:
+    """Icons declared by `page` when its final host is `host`."""
+    final = page.final_url
+    if page.kind != FetchKind.OK or not host or hostname_of(final) != host:
+        return [], saw_temporary
+    return _discovered(fetch, page_refs(page.body, final), saw_temporary)
+
+
+def _fallback_host(name: str, page) -> str:
+    """The one other host a homepage redirect may fall back to."""
+    requested = name.lower()
+    first = hostname_of(page.first_redirect) if page.first_redirect else ""
+    if first and first != requested:
+        return first
+    hop = page.redirect_host
+    if hop and hop != requested:
+        return hop
+    return ""
+
+
+def _from_site(name: str, fetch, saw_temporary: bool) -> LookupResult:
+    page_url = "https://" + name + "/"
+    page = _call(fetch, page_url, cross_host="once")
+    if page.kind == FetchKind.TEMPORARY:
+        saw_temporary = True
+    discovered, saw_temporary = _page_icons(fetch, page, name.lower(), saw_temporary)
+    best, saw_temporary = _choose(fetch, _candidates([name], discovered), saw_temporary)
     if best:
         return LookupResult(ResultKind.ICON, best)
+    fallback = _fallback_host(name, page)
+    if fallback:
+        discovered, saw_temporary = _page_icons(fetch, page, fallback, saw_temporary)
+        best, saw_temporary = _choose(fetch, _candidates([fallback], discovered), saw_temporary)
+        if best:
+            return LookupResult(ResultKind.ICON, best)
     if saw_temporary:
         return LookupResult(ResultKind.TEMPORARY)
     return LookupResult(ResultKind.MISS)

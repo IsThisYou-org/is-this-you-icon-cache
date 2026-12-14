@@ -287,7 +287,64 @@ def test_meta_image_is_kept_when_link_icons_fill_the_cap():
     assert image.getpixel((64, 64))[:3] == (0, 255, 0)
 
 
-def test_cross_host_redirect_tries_that_host_beside_the_original():
+def test_small_original_icon_is_kept_instead_of_a_larger_redirect_host_icon():
+    """drive.google.com keeps its own favicon; the accounts.google.com login icon does not replace it."""
+    page = FetchResult(
+        FetchKind.OK,
+        body=b'<link rel="icon" href="/huge.png"><meta itemprop="image" content="/bigger.png">',
+        final_url="https://accounts.google.com/ServiceLogin",
+        status=200,
+        first_redirect="https://accounts.google.com/ServiceLogin",
+        redirect_host="accounts.google.com",
+    )
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if url == "https://drive.google.com/":
+            return page
+        if url == "https://drive.google.com/favicon.ico":
+            return _ok(RED, url)
+        if "accounts.google.com" in url:
+            return _ok(GREEN, url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("drive.google.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    image = Image.open(io.BytesIO(result.png))
+    assert image.getpixel((64, 64))[:3] == (255, 0, 0)
+    assert "https://drive.google.com/favicon.ico" in calls
+    assert "https://accounts.google.com/huge.png" not in calls
+    assert "https://accounts.google.com/favicon.ico" not in calls
+
+
+def test_redirect_host_is_used_only_when_the_original_host_has_no_icon():
+    """gmail.com has no icon of its own, so the mail.google.com favicon is the fallback."""
+    page = FetchResult(
+        FetchKind.ABSENT,
+        final_url="https://mail.google.com/mail/u/0/",
+        status=301,
+        first_redirect="https://mail.google.com/mail/u/0/",
+        redirect_host="mail.google.com",
+    )
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if url == "https://gmail.com/":
+            return page
+        if url == "https://mail.google.com/favicon.ico":
+            return _ok(GREEN, url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("gmail.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    assert result.kind == ResultKind.ICON
+    image = Image.open(io.BytesIO(result.png))
+    assert image.getpixel((64, 64))[:3] == (0, 255, 0)
+    assert calls.index("https://gmail.com/favicon.ico") < calls.index("https://mail.google.com/favicon.ico")
+    assert "https://accounts.google.com/favicon.ico" not in calls
+
+
+def test_fallback_host_uses_its_largest_icon_when_the_original_has_none():
     page = FetchResult(
         FetchKind.OK,
         body=b'<link rel="icon" href="/from-page.png">',

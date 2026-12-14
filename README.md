@@ -54,9 +54,9 @@ Stop at the first icon.
 
 2. **The site itself**, when there is no HTTPS URI target. Fetch `https://<domain>/` and read `<link rel="icon">`, `shortcut icon`, `apple-touch-icon`, `<meta itemprop="image">`, and `<link rel="manifest">`. A manifest contributes each `src` in its `icons` array. `sizes` decides which of those icons are fetched when there are more than will be requested; it is not treated as the real image size. Relative URLs in the page are resolved against the page. Relative icon URLs in the manifest are resolved against the manifest. Then try `https://<domain>/apple-touch-icon.png` and `https://<domain>/favicon.ico`.
 
-   If that homepage's first response is a redirect (301, 302, 303, 307 or 308) to a different host, the same candidates are collected for that host as well: its page, when the fetch lands on a page there, its manifest, and its `/apple-touch-icon.png` and `/favicon.ico`. This is one hop. The homepage fetch does not follow a second redirect to yet another host, and it does not repeat the search from the second host. The icon is stored under the name that was asked for.
+   If that homepage's first response is a redirect (301, 302, 303, 307 or 308) to a different host, that host is a fallback. Its page, when the fetch lands on a page there, its manifest, and its `/apple-touch-icon.png` and `/favicon.ico` are tried only when the requested host produced no icon. An icon from the requested host is kept even when it is smaller than one on the other host. This is one hop. The homepage fetch does not follow a second redirect to yet another host, and it does not repeat the search from the second host. The icon is stored under the name that was asked for.
 
-   Keep the largest image Pillow can open.
+   Within one host, keep the largest image Pillow can open.
 
 There is no Google or DuckDuckGo favicon fetch.
 
