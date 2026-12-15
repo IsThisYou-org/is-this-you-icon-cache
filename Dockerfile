@@ -1,3 +1,20 @@
+FROM alpine:3.24 AS carried
+
+RUN apk update
+RUN apk upgrade
+RUN apk add python3 py3-pillow ca-certificates
+RUN rm -rf /var/cache/apk/*
+
+# Carried fallback icons. A failed download fails this stage.
+# LinkedIn's logo is LinkedIn's artwork and is not covered by the MIT licence.
+COPY python/images.py python/names.py python/prepare_carried.py /usr/local/python/
+COPY etc/carried.txt /usr/local/etc/carried.txt
+RUN mkdir -p /usr/local/share/icon-cache/carried \
+	&& PYTHONPATH=/usr/local/python python3 -m prepare_carried \
+		/usr/local/etc/carried.txt /usr/local/share/icon-cache/carried \
+	&& chmod 755 /usr/local/share/icon-cache/carried \
+	&& chmod 644 /usr/local/share/icon-cache/carried/*.png
+
 FROM alpine:3.24
 
 RUN apk update
@@ -32,6 +49,10 @@ RUN python3 -m compileall -q /usr/local/python
 RUN mkdir -p /usr/local/share/icon-cache \
 	&& PYTHONPATH=/usr/local/python python3 -c 'from defaulticon import write_default_icon; write_default_icon("/usr/local/share/icon-cache/default-icon.png")' \
 	&& chmod 644 /usr/local/share/icon-cache/default-icon.png
+
+COPY --from=carried /usr/local/share/icon-cache/carried /usr/local/share/icon-cache/carried
+RUN chmod 755 /usr/local/share/icon-cache/carried \
+	&& chmod 644 /usr/local/share/icon-cache/carried/*.png
 
 COPY build.txt /usr/local/etc/build.txt
 CMD ["/usr/local/bin/start_up"]

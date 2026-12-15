@@ -12,13 +12,16 @@ is an ordinary same-host redirect: the page's icons are used at once.
 A redirect to any other host is one fallback. That host is searched only when this host
 produced no icon, so a small icon here is kept. The homepage fetch does not follow a second
 cross-host redirect. Within one host, the largest image Pillow accepts is kept.
-A timeout with no image is temporary. A definite miss from every step is a miss.
+A timeout with no image is temporary and does not use a carried icon. A definite
+miss uses a carried icon when the image has one for that name. `www` and the
+bare name share a carried icon. That result is an ordinary icon.
 """
 
 import os
 from dataclasses import dataclass
 from enum import Enum
 
+from carried import carried_png
 from dnsuri import ApiKind, query_icon_uri
 from fetch import FetchKind, FetchResult, callable_accepts, fetch_http, fetch_site, hostname_of, same_site
 from images import to_png128
@@ -219,5 +222,11 @@ def lookup_icon(name: str, fetch=None, api=None) -> LookupResult:
     except (OSError, UnicodeError, ValueError, TypeError):
         api_kind, urls = ApiKind.TEMPORARY, ()
     if api_kind == ApiKind.FOUND and urls:
-        return _from_uris(urls, fetch)
-    return _from_site(name, fetch, saw_temporary=api_kind == ApiKind.TEMPORARY)
+        result = _from_uris(urls, fetch)
+    else:
+        result = _from_site(name, fetch, saw_temporary=api_kind == ApiKind.TEMPORARY)
+    if result.kind == ResultKind.MISS:
+        png = carried_png(name)
+        if png:
+            return LookupResult(ResultKind.ICON, png)
+    return result

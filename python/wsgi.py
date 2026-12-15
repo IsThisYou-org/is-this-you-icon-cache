@@ -1,8 +1,9 @@
 """WSGI entry for cache misses. nginx serves a hit or a miss marker without calling this.
 
-Errors go to syslog and do not include the requested name.
+`/` is a static HTML page. Errors go to syslog and do not include the requested name.
 """
 
+import os
 import syslog
 
 from cachestore import store
@@ -10,6 +11,18 @@ from lookup import ResultKind, lookup_icon
 from names import is_valid_dns_name
 
 _SYSLOG = False
+
+
+def _load_root_page() -> bytes:
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "root.html")
+    with open(path, "rb") as handle:
+        page = handle.read()
+    if not page.startswith(b"<!DOCTYPE html>"):
+        raise RuntimeError("root page")
+    return page
+
+
+_ROOT_PAGE = _load_root_page()
 
 
 def log_error(message: str) -> None:
@@ -57,7 +70,10 @@ def application(environ, start_response):
             method,
             extra=(("Allow", "GET, HEAD"), ),
         )
-    name = _name(environ.get("PATH_INFO", ""))
+    path = environ.get("PATH_INFO", "")
+    if path in ("", "/"):
+        return _respond(start_response, "400 Bad Request", _ROOT_PAGE, "text/html; charset=utf-8", "no-store", method)
+    name = _name(path)
     if name is None:
         return _respond(start_response, "400 Bad Request", b"bad name\n", "text/plain; charset=utf-8", "no-store",
                         method)

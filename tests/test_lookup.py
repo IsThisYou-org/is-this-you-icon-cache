@@ -1,8 +1,9 @@
-"""Lookup order: a URI target wins, otherwise the largest site icon, else miss or temporary."""
+"""Lookup order: a URI target wins, otherwise the largest site icon, else a carried icon or a miss."""
 
 import io
 import json
 
+import carried
 from dnsuri import ApiKind
 from fetch import FetchKind, FetchResult
 from lookup import ResultKind, lookup_icon
@@ -558,3 +559,116 @@ def test_homepage_fetch_allows_one_cross_host_and_icon_fetches_do_not():
     assert seen[0] == ("https://example.com/", "once")
     assert all(mode == "follow" for url, mode in seen[1:])
     assert "https://example.com/favicon.ico" in [url for url, _mode in seen]
+
+
+def _carry(monkeypatch, tmp_path, png):
+    monkeypatch.setattr(carried, "DIRECTORY", str(tmp_path))
+    (tmp_path / "linkedin.com.png").write_bytes(png)
+
+
+def _absent(url, cross_host="follow", head_only=False):
+    return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+
+def test_carried_icon_is_used_when_the_site_is_a_miss(monkeypatch, tmp_path):
+    _carry(monkeypatch, tmp_path, RED)
+
+    result = lookup_icon("linkedin.com", fetch=_absent, api=lambda _name: (ApiKind.NONE, ()))
+    assert result.kind == ResultKind.ICON
+    assert result.png == RED
+    www = lookup_icon("www.linkedin.com", fetch=_absent, api=lambda _name: (ApiKind.NONE, ()))
+    assert www.kind == ResultKind.ICON
+    assert www.png == RED
+
+
+def test_carried_icon_is_used_when_the_site_blocks(monkeypatch, tmp_path):
+    _carry(monkeypatch, tmp_path, RED)
+
+    def fetch(url, cross_host="follow", head_only=False):
+        if url in ("https://linkedin.com/", "https://www.linkedin.com/"):
+            return FetchResult(FetchKind.BLOCKED, final_url=url, status=403)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("www.linkedin.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    assert result.kind == ResultKind.ICON
+    assert result.png == RED
+
+
+def test_a_domain_without_a_carried_file_stays_a_miss(monkeypatch, tmp_path):
+    _carry(monkeypatch, tmp_path, RED)
+    result = lookup_icon("example.com", fetch=_absent, api=lambda _name: (ApiKind.NONE, ()))
+    assert result.kind == ResultKind.MISS
+
+
+def test_linkedin_without_a_carried_file_is_a_miss(monkeypatch, tmp_path):
+    monkeypatch.setattr(carried, "DIRECTORY", str(tmp_path))
+    result = lookup_icon("linkedin.com", fetch=_absent, api=lambda _name: (ApiKind.NONE, ()))
+    assert result.kind == ResultKind.MISS
+
+
+def test_fetched_icon_wins_over_a_carried_icon(monkeypatch, tmp_path):
+    _carry(monkeypatch, tmp_path, RED)
+
+    def fetch(url, cross_host="follow", head_only=False):
+        if url.endswith("/favicon.ico"):
+            return _ok(GREEN, url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("linkedin.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    assert result.kind == ResultKind.ICON
+    assert result.png != RED
+    image = Image.open(io.BytesIO(result.png))
+    assert image.getpixel((64, 64))[:3] == (0, 255, 0)
+
+
+def test_uri_icon_wins_over_a_carried_icon(monkeypatch, tmp_path):
+    _carry(monkeypatch, tmp_path, RED)
+    calls = []
+
+    def fetch(url, cross_host="follow", head_only=False):
+        calls.append(url)
+        return _ok(GREEN, url)
+
+    result = lookup_icon("linkedin.com",
+                         fetch=fetch,
+                         api=lambda _name: (ApiKind.FOUND, ("https://cdn.example/a.png", )))
+    assert result.kind == ResultKind.ICON
+    assert calls == ["https://cdn.example/a.png"]
+    image = Image.open(io.BytesIO(result.png))
+    assert image.getpixel((64, 64))[:3] == (0, 255, 0)
+
+
+def test_failed_uri_targets_use_a_carried_icon(monkeypatch, tmp_path):
+    _carry(monkeypatch, tmp_path, RED)
+    calls = []
+
+    def fetch(url, cross_host="follow", head_only=False):
+        calls.append(url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("linkedin.com",
+                         fetch=fetch,
+                         api=lambda _name: (ApiKind.FOUND, ("https://cdn.example/missing.png", )))
+    assert result.kind == ResultKind.ICON
+    assert result.png == RED
+    assert calls == ["https://cdn.example/missing.png"]
+
+
+def test_temporary_failure_does_not_use_a_carried_icon(monkeypatch, tmp_path):
+    _carry(monkeypatch, tmp_path, RED)
+
+    def fetch(url, cross_host="follow", head_only=False):
+        if url == "https://linkedin.com/":
+            return FetchResult(FetchKind.TEMPORARY, final_url=url)
+        return FetchResult(FetchKind.ABSENT, final_url=url, status=404)
+
+    result = lookup_icon("linkedin.com", fetch=fetch, api=lambda _name: (ApiKind.NONE, ()))
+    assert result.kind == ResultKind.TEMPORARY
+
+    def uri_fetch(url, cross_host="follow", head_only=False):
+        return FetchResult(FetchKind.TEMPORARY, final_url=url)
+
+    result = lookup_icon("www.linkedin.com",
+                         fetch=uri_fetch,
+                         api=lambda _name: (ApiKind.FOUND, ("https://cdn.example/a.png", )))
+    assert result.kind == ResultKind.TEMPORARY
