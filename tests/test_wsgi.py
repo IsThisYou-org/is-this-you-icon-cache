@@ -1,7 +1,11 @@
-"""HTTP responses for a bad name and for lookup outcomes. No network."""
+"""HTTP responses for a bad name, the root page, and lookup outcomes. No network."""
+
+import os
 
 import wsgi
 from lookup import LookupResult, ResultKind
+
+_ROOT_SENTENCE = b"This service is for use with isthisyou.org Internet Profile services only."
 
 
 def _call(method, path):
@@ -28,11 +32,40 @@ def test_bad_names_are_400(monkeypatch):
         raise AssertionError("lookup")
 
     monkeypatch.setattr(wsgi, "lookup_icon", boom)
-    for path in ("/Example.COM", "/example.com.", "/..", "/", "/a/b", "/ex_ample.com"):
+    for path in ("/Example.COM", "/example.com.", "/..", "/a/b", "/ex_ample.com", "/linkedin.com/"):
         status, headers, body = _call("GET", path)
         assert status.startswith("400"), path
         assert body == b"bad name\n"
+        assert _header(headers, "content-type") == "text/plain; charset=utf-8"
         assert _header(headers, "cache-control") == "no-store"
+
+
+def test_root_is_a_static_html_page(monkeypatch):
+
+    def boom(_name):
+        raise AssertionError("lookup")
+
+    monkeypatch.setattr(wsgi, "lookup_icon", boom)
+    page = os.path.join(os.path.dirname(wsgi.__file__), "root.html")
+    with open(page, "rb") as handle:
+        expected = handle.read()
+    assert _ROOT_SENTENCE in expected
+    assert expected.count(_ROOT_SENTENCE) == 2
+    for path in ("/", ""):
+        status, headers, body = _call("GET", path)
+        assert status.startswith("400"), path
+        assert body == expected
+        assert _header(headers, "content-type") == "text/html; charset=utf-8"
+        assert _header(headers, "cache-control") == "no-store"
+        assert _header(headers, "content-length") == str(len(expected))
+    status, headers, body = _call("HEAD", "/")
+    assert status.startswith("400")
+    assert body == b""
+    assert _header(headers, "content-type") == "text/html; charset=utf-8"
+    assert _header(headers, "content-length") == str(len(expected))
+    status, headers, body = _call("POST", "/")
+    assert status.startswith("405")
+    assert body == b"method\n"
 
 
 def test_head_bad_name_has_no_body():

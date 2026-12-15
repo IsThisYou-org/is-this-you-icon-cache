@@ -111,6 +111,23 @@ docker exec "$name" test ! -e /opt/data/miss/Example.COM
 code=$(curl -sS --max-time 10 --path-as-is -o /dev/null -w '%{http_code}' "$base/example.com.")
 test "$code" = "400" || fail "trailing dot status $code"
 
+code=$(curl -sS --max-time 10 -D "$hdr" -o "$body" -w '%{http_code}' "$base/")
+test "$code" = "400" || fail "root status $code $(cat "$hdr")"
+grep -qi '^content-type: text/html; charset=utf-8' "$hdr" || fail "root content-type: $(cat "$hdr")"
+grep -qi '^cache-control: no-store' "$hdr" || fail "root cache-control: $(cat "$hdr")"
+grep -F 'This service is for use with isthisyou.org Internet Profile services only.' "$body" >/dev/null \
+	|| fail "root body was $(head -c 400 "$body")"
+# curl -X HEAD still waits for Content-Length bytes. -I sends HEAD and does not.
+curl -sS -I --max-time 10 -D "$hdr" -o /dev/null "$base/" || fail "root head request failed"
+grep -qi '^HTTP/.* 400' "$hdr" || fail "root head status: $(cat "$hdr")"
+grep -qi '^content-type: text/html; charset=utf-8' "$hdr" || fail "root head content-type: $(cat "$hdr")"
+grep -qi '^cache-control: no-store' "$hdr" || fail "root head cache-control: $(cat "$hdr")"
+code=$(curl -sS --max-time 10 -D "$hdr" -o "$body" -w '%{http_code}' "$base/linkedin.com/")
+test "$code" = "400" || fail "slash name status $code"
+printf 'bad name\n' | cmp -s - "$body" || fail "slash name body was $(cat "$body")"
+code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -H 'Referer: https://evil.example/page' "$base/")
+test "$code" = "403" || fail "root foreign referer status $code"
+
 code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -H 'Referer: https://evil.example/page' "$base/www.debian.org")
 test "$code" = "403" || fail "foreign referer status $code"
 code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -H 'Referer: https://notisthisyou.org/' "$base/www.debian.org")
@@ -200,5 +217,31 @@ if image.format != "PNG" or image.size != (128, 128):
 PY
 docker exec "$name" test -s /opt/data/icons/gmail.com.png
 docker exec "$name" test ! -e /opt/data/icons/mail.google.com.png
+
+docker exec -i -e PYTHONPATH=/usr/local/python "$name" python3 - < tests/check_carried.py \
+	|| fail "carried icon check failed"
+
+code=$(curl -sS --max-time 90 -D "$hdr" -o "$body" -w '%{http_code}' "$base/linkedin.com")
+test "$code" = "200" || fail "linkedin.com status $code $(cat "$hdr")"
+grep -qi '^content-type: image/png' "$hdr" || fail "linkedin.com content-type: $(cat "$hdr")"
+grep -qi '^cache-control: max-age=86400' "$hdr" || fail "linkedin.com cache-control: $(cat "$hdr")"
+cmp -s "$body" "$data/default-icon.png" && fail "linkedin.com returned the globe"
+docker exec "$name" test -s /opt/data/icons/linkedin.com.png
+docker exec "$name" test ! -e /opt/data/miss/linkedin.com
+python3 - "$body" <<'PY'
+import sys
+from PIL import Image
+image = Image.open(sys.argv[1])
+image.load()
+if image.format != "PNG" or image.size != (128, 128):
+    raise SystemExit(f"linkedin.com image is {image.format} {image.size}")
+PY
+
+code=$(curl -sS --max-time 90 -D "$hdr" -o "$body" -w '%{http_code}' "$base/www.linkedin.com")
+test "$code" = "200" || fail "www.linkedin.com status $code $(cat "$hdr")"
+grep -qi '^content-type: image/png' "$hdr" || fail "www.linkedin.com content-type: $(cat "$hdr")"
+cmp -s "$body" "$data/default-icon.png" && fail "www.linkedin.com returned the globe"
+docker exec "$name" test -s /opt/data/icons/www.linkedin.com.png
+docker exec "$name" test ! -e /opt/data/miss/www.linkedin.com
 
 echo "functional tests passed"

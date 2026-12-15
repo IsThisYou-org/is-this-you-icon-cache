@@ -1,0 +1,9 @@
+# Carried fallback icons, one site per line. The image build downloads the
+# file, checks the sha256, and scales the image to fit 128x128.
+#
+# domain sha256 url member
+#
+# `member` is a path inside a zip, or `-` when the URL is the image itself.
+# List the bare domain. www.<domain> uses the same icon.
+# The artwork is not covered by the MIT licence.
+linkedin.com 32c4b7bbf902c1d957881e2eca16bc765891dc86da8ce4d416a849f161222a87 https://content.linkedin.com/content/dam/me/business/en-us/amp/xbu/linkedin-revised-brand-guidelines/logos/in-logo.zip in-logo/LI-In-Bug.png

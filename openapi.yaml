@@ -7,11 +7,17 @@ info:
     name: MIT
     identifier: MIT
   description: |
+    `GET /` returns a short HTML page and status 400. The page says this service
+    is for use with isthisyou.org Internet Profile services only.
+
     `GET /{name}` returns the icon for a DNS name as `image/png`.
 
     The name is one path segment. The caller sends it already normalised: lowercase,
-    punycode (A-labels), a valid LDH name, and no trailing dot. Anything else is 400.
-    A trailing dot is rejected; it is not treated as a DNS root.
+    punycode (A-labels), a valid LDH name, and no trailing dot. A trailing dot is
+    rejected; it is not treated as a DNS root. Any other path that is not a
+    normalised name is 400 with the text `bad name`.
+
+    A carried icon, including LinkedIn's logo, is not covered by the MIT licence.
 
     TLS terminates in front of this service. The container listens on HTTP port 80.
 
@@ -30,6 +36,49 @@ tags:
     description: One icon, addressed by DNS name.
 
 paths:
+  /:
+    get:
+      tags: [Icon]
+      operationId: getRoot
+      summary: No domain supplied
+      description: |
+        Returned when the request path is `/`. The status is 400. The body is a
+        static HTML page whose text is "This service is for use with isthisyou.org
+        Internet Profile services only." A path that supplies an invalid name is
+        the `bad name` response instead.
+      parameters:
+        - $ref: "#/components/parameters/referer"
+      responses:
+        "400":
+          $ref: "#/components/responses/RootPage"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    head:
+      tags: [Icon]
+      operationId: headRoot
+      summary: No domain supplied
+      description: Same status and headers as GET. The body is empty.
+      parameters:
+        - $ref: "#/components/parameters/referer"
+      responses:
+        "400":
+          description: Headers for the root HTML page. The body is empty.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+            Content-Type:
+              schema:
+                type: string
+                const: text/html; charset=utf-8
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
   /{name}:
     get:
       tags: [Icon]
@@ -38,8 +87,12 @@ paths:
       description: |
         Returns the cached PNG when one is stored. Otherwise looks up a URI record at
         `_icon.{name}` and, when that does not supply an HTTPS icon, the site's own
-        icons. The body of a 200 response is a 128x128 PNG. A 404 is also a 128x128 PNG,
-        a generic icon, so an `img` element can show it.
+        icons. When that lookup is a definite miss and the image carries an icon
+        for the bare domain, the carried icon is returned as 200. A name with a
+        leading `www` uses the carried icon of the bare domain. A fetched icon or
+        an `_icon` target still wins. The body of a 200 response is a 128x128 PNG.
+        A 404 is also a 128x128 PNG, a generic icon, so an `img` element can show it.
+        LinkedIn's carried icon is LinkedIn's logo and is not covered by the MIT licence.
       parameters:
         - $ref: "#/components/parameters/name"
         - $ref: "#/components/parameters/referer"
@@ -136,8 +189,25 @@ components:
           value: moz-extension://8f4e2c1a-aaaa-bbbb-cccc-ddddeeeeffff/popup.html
 
   responses:
+    RootPage:
+      description: |
+        No domain was supplied. The body is a static HTML page: "This service is
+        for use with isthisyou.org Internet Profile services only."
+      headers:
+        Cache-Control:
+          schema:
+            type: string
+            const: no-store
+        Content-Type:
+          schema:
+            type: string
+            const: text/html; charset=utf-8
+      content:
+        text/html:
+          schema:
+            type: string
     BadName:
-      description: The path is not a normalised LDH name. Nothing is cached.
+      description: The path is not a normalised LDH name and is not `/`. Nothing is cached.
       headers:
         Cache-Control:
           schema:
@@ -157,9 +227,10 @@ components:
             const: "forbidden\n"
     NoIcon:
       description: |
-        No icon was found, or the origin answered with a block (HTTP 403, 429 or 503,
-        or `cf-mitigated: challenge`). The status stays 404. The body is a generic
-        128x128 PNG. A miss marker is stored and later requests are 404 for about a day.
+        No icon was found and the image carries none for this name. A block
+        (HTTP 403, 429 or 503, or `cf-mitigated: challenge`) counts as no icon
+        from the origin. The status stays 404. The body is a generic 128x128 PNG.
+        A miss marker is stored and later requests are 404 for about a day.
       headers:
         Cache-Control:
           schema:
