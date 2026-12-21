@@ -1,0 +1,8 @@
+#! /bin/sh
+
+exec docker run \
+	--read-only \
+	--env SYSLOG_STDOUT=Y \
+	-v /opt/data/is-this-you-icon-cache:/opt/data \
+	-p 192.168.1.145:80:80 \
+	-it is-this-you-icon-cache $1
